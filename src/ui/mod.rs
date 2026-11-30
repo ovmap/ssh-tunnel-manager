@@ -501,7 +501,7 @@ impl App {
                         self.quitting.store(true, Ordering::Relaxed);
                         ui.ctx().send_viewport_cmd(egui::ViewportCommand::Close);
                     }
-                    // 语言切换：选项用原生文案，不随语言翻译
+                    // 语言切换：选项用原生文案，不随语言翻译；标签双语，方便英语用户识别
                     let mut cur = lang();
                     egui::ComboBox::from_id_salt("lang_combo")
                         .selected_text(match cur { Lang::Zh => "中文", Lang::En => "English" })
@@ -509,6 +509,7 @@ impl App {
                             ui.selectable_value(&mut cur, Lang::Zh, "中文");
                             ui.selectable_value(&mut cur, Lang::En, "English");
                         });
+                    ui.weak("语言 / Language");
                     if cur != lang() {
                         set_lang(cur);
                         self.persist();

@@ -27,6 +27,10 @@ A Windows SSH tunneling (port forwarding) manager written in Rust + egui, with a
 - Password authentication and interactive prompts are not supported; `~/.ssh/config` is not read — enter host/port/user in the UI
 - Host keys are accepted automatically (equivalent to `StrictHostKeyChecking=no`); no `known_hosts` verification
 
+## Download
+
+Grab `ssh-tunnel-manager-vX.Y.Z-windows-x64.zip` from [Releases](https://github.com/ovmap/ssh-tunnel-manager/releases), extract it to any writable folder and run `ssh-tunnel-manager.exe`.
+
 ## Build & Run
 
 ```powershell
@@ -36,19 +40,11 @@ cargo build --release
 
 On first run, click "New Tunnel" and fill in your server details. Configuration is saved automatically to `tunnels.json` next to the exe.
 
-Regenerate the embedded exe icon (rarely needed):
-
-```powershell
-cargo run --release --example make_ico
-```
-
 ## Files
 
 | File | Description |
 |------|-------------|
 | `src/` | Application source (GUI, tunnel manager, native SSH, tray) |
-| `examples/make_ico.rs` | Generates `icon.ico` from the embedded SVG |
-| `build.rs` | Embeds `icon.ico` into the exe resources at build time |
 | `tunnels.json` | Tunnel configs + language setting (created at runtime) |
 | `tunnel-rs.log` | Full runtime log (created at runtime) |
 

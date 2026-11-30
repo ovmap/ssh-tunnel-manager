@@ -27,6 +27,10 @@
 - 不支持口令认证与交互式输入；不读取 `~/.ssh/config`，服务器地址/端口/用户名请在界面中填写
 - 主机密钥自动接受（等同 `StrictHostKeyChecking=no`），不做 `known_hosts` 校验
 
+## 下载
+
+前往 [Releases](https://github.com/ovmap/ssh-tunnel-manager/releases) 下载 `ssh-tunnel-manager-vX.Y.Z-windows-x64.zip`，解压到任意可写目录后直接运行 `ssh-tunnel-manager.exe`。
+
 ## 构建与运行
 
 ```powershell
@@ -36,19 +40,11 @@ cargo build --release
 
 首次运行后在界面中「新建隧道」填写服务器信息即可，配置自动保存到 exe 旁的 `tunnels.json`。
 
-重新生成 exe 内嵌图标（一般不需要）：
-
-```powershell
-cargo run --release --example make_ico
-```
-
 ## 文件说明
 
 | 文件 | 说明 |
 |------|------|
 | `src/` | 主程序源码（GUI、隧道管理、原生 SSH、托盘） |
-| `examples/make_ico.rs` | 从内嵌 SVG 生成 `icon.ico` |
-| `build.rs` | 构建时把 `icon.ico` 嵌入 exe 资源 |
 | `tunnels.json` | 隧道配置 + 语言设置（运行时生成） |
 | `tunnel-rs.log` | 完整运行日志（运行时生成） |
 
