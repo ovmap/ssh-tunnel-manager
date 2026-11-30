@@ -1,0 +1,17 @@
+# Rust
+/target
+tunnels.json
+tunnel-rs.log*
+
+# Runtime files
+.lock
+NUL
+
+# IDE / agent
+.vscode/
+.idea/
+.trae/
+.screenshots/
+
+# Build output
+/dist

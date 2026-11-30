@@ -1,0 +1,129 @@
+//! 程序入口：组装 日志/配置/manager 线程/托盘/egui GUI，退出时统一清理。
+#![cfg_attr(windows, windows_subsystem = "windows")]
+
+mod config;
+mod events;
+mod i18n;
+mod icon;
+mod logger;
+mod manager;
+mod platform_win;
+mod ssh;
+mod tray;
+mod ui;
+
+use std::sync::mpsc;
+use std::time::{Duration, Instant};
+
+use config::ConfigFile;
+use eframe::egui;
+use events::Command;
+use logger::Logger;
+
+/// 加载系统中文字体（eframe 内置字体不含 CJK）。
+/// skrifa 支持 ttc 集合（取 index 0），按常见程度依次尝试。
+fn load_cjk_font(ctx: &egui::Context) {
+    let root = std::env::var("SystemRoot").unwrap_or_else(|_| "C:\\Windows".into());
+    let fonts_dir = std::path::Path::new(&root).join("Fonts");
+    for name in ["msyh.ttc", "msyh.ttf", "simhei.ttf", "deng.ttf", "simsun.ttc"] {
+        if let Ok(bytes) = std::fs::read(fonts_dir.join(name)) {
+            let mut defs = egui::FontDefinitions::default();
+            defs.font_data
+                .insert("cjk".into(), egui::FontData::from_owned(bytes).into());
+            for fam in [egui::FontFamily::Proportional, egui::FontFamily::Monospace] {
+                defs.families.entry(fam).or_default().insert(0, "cjk".into());
+            }
+            ctx.set_fonts(defs);
+            return;
+        }
+    }
+}
+
+fn main() -> anyhow::Result<()> {
+    // 配置与日志跟随 exe 所在目录，绿色便携
+    let exe_dir = std::env::current_exe()?
+        .parent()
+        .map(|p| p.to_path_buf())
+        .unwrap_or_else(|| std::path::PathBuf::from("."));
+    let log = Logger::new(exe_dir.join("tunnel-rs.log"));
+    let config_path = exe_dir.join("tunnels.json");
+    let configs = match ConfigFile::load(&config_path) {
+        Ok(f) => {
+            // 语言先于托盘/界面初始化生效
+            i18n::set_lang(if f.language == "en" { i18n::Lang::En } else { i18n::Lang::Zh });
+            f.tunnels
+        }
+        Err(e) => {
+            log.error(&format!("加载配置失败，使用空配置: {e}"));
+            Vec::new()
+        }
+    };
+    // 单实例：已有实例在运行则提示后退出（语言已随配置生效）
+    if !platform_win::acquire_single_instance() {
+        log.warn("检测到已有实例在运行，本实例退出");
+        platform_win::show_message(&i18n::tr("SSH 隧道管理器已在运行，请勿重复启动。"));
+        return Ok(());
+    }
+    log.info("SSH 隧道管理器 (Rust GUI) 启动");
+
+    let (cmd_tx, cmd_rx) = mpsc::channel();
+    let (event_tx, event_rx) = mpsc::channel();
+    let mgr_log = log.clone();
+    let mgr = std::thread::spawn(move || {
+        manager::run(cmd_rx, event_tx, mgr_log, manager::Options::default());
+    });
+
+    let (tray_rx, mut tray_handle) = tray::spawn();
+
+    // 启动时开启的隧道
+    for cfg in configs.iter().filter(|c| c.enabled) {
+        let _ = cmd_tx.send(Command::Start(cfg.clone()));
+    }
+
+    let mut viewport = egui::ViewportBuilder::default()
+        .with_inner_size([900.0, 640.0])
+        .with_min_inner_size([720.0, 480.0]);
+    if let Some(rgba) = icon::render_rgba(128) {
+        viewport = viewport.with_icon(std::sync::Arc::new(egui::IconData {
+            rgba,
+            width: 128,
+            height: 128,
+        }));
+    }
+    let native_options = eframe::NativeOptions {
+        viewport,
+        ..Default::default()
+    };
+    let ui_log = log.clone();
+    let ui_cmd_tx = cmd_tx.clone();
+    let result = eframe::run_native(
+        i18n::tr("SSH 隧道管理器"),
+        native_options,
+        Box::new(move |cc| {
+            load_cjk_font(&cc.egui_ctx);
+            let mut app = ui::App::new(
+                configs,
+                config_path,
+                ui_log,
+                ui_cmd_tx,
+                event_rx,
+                tray_rx,
+            );
+            app.spawn_tray_bridge(cc.egui_ctx.clone());
+            Ok(Box::new(app))
+        }),
+    );
+
+    // 退出清理：停 manager（终止全部隧道任务）-> 收托盘
+    let _ = cmd_tx.send(Command::Shutdown);
+    let deadline = Instant::now() + Duration::from_secs(3);
+    while !mgr.is_finished() && Instant::now() < deadline {
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    if let Some(t) = tray_handle.as_mut() {
+        t.stop();
+    }
+    log.info("程序退出");
+    result.map_err(|e| anyhow::anyhow!("GUI 运行失败: {e}"))?;
+    Ok(())
+}

@@ -1,0 +1,35 @@
+[package]
+name = "ssh-tunnel-manager"
+version = "0.1.0"
+edition = "2021"
+description = "Windows SSH tunnel (port forwarding) manager with a MobaXterm-style GUI, native in-process SSH via russh"
+license = "MIT"
+repository = "https://github.com/ovmap/ssh-tunnel-manager"
+
+[dependencies]
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+anyhow = "1"
+chrono = { version = "0.4", default-features = false, features = ["clock"] }
+uuid = { version = "1", features = ["v4"] }
+tray-icon = "0.21"
+eframe = { version = "0.37.0", default-features = false, features = ["glow", "default_fonts", "clipboard"] }
+resvg = "0.50.0"
+russh = { version = "0.65.4", default-features = false, features = ["ring", "flate2", "rsa"] }
+tokio = { version = "1.54.1", features = ["rt-multi-thread", "net", "io-util", "time", "macros", "sync"] }
+
+[target.'cfg(windows)'.dependencies]
+windows-sys = { version = "0.60", features = [
+    "Win32_Foundation",
+    "Win32_Security",
+    "Win32_UI_WindowsAndMessaging",
+    "Win32_System_Threading",
+    "Win32_UI_Controls_Dialogs",
+] }
+
+[target.'cfg(windows)'.build-dependencies]
+winresource = "0.1"
+
+[profile.release]
+lto = true
+strip = true

@@ -1,0 +1,63 @@
+# SSH Tunnel Manager
+
+[中文](README.md)
+
+A Windows SSH tunneling (port forwarding) manager written in Rust + egui, with a UI inspired by MobaXterm Tunneling. SSH is implemented natively in-process via [russh](https://crates.io/crates/russh) — **no system `ssh.exe` required**, fast startup, no child processes. Single portable executable — config and logs live next to the exe, no installation required.
+
+## Features
+
+- **Native SSH**: in-process implementation on russh + tokio, no OpenSSH client needed; each tunnel is a lightweight async task
+- **Three forwarding types**: local `-L`, remote `-R`, and dynamic SOCKS proxy `-D` (SOCKS4/4a/5), with IPv6 bind address support
+- **MobaXterm-style list**: type badge, status indicator, name, forwarding port, SSH server, SSH login and SSH port at a glance; per-row icon buttons for start/stop, edit and delete
+- **Bulk actions**: bottom action bar with New Tunnel / Start All / Stop All
+- **Auto reconnect**: transient failures (connection reset, broken pipe, etc.) reconnect automatically with exponential backoff; "connection refused" and "connection timeout" are treated as unrecoverable — marked failed immediately instead of pointless retries
+- **System tray**: closing the window minimizes to tray; double-click the tray icon to restore, right-click menu to show/quit
+- **Log panel**: latest 200 log lines, drag-select to copy plus a one-click "copy all" button; full log written to `tunnel-rs.log` next to the exe
+- **Chinese / English UI**: switch instantly, language preference persisted with the config
+- **Clean exit**: all tunnels run inside the main process — quitting the app closes every connection, no leftover ssh child processes
+- **Auto-start tunnels**: each tunnel can be individually marked to start when the app launches
+
+## Requirements
+
+- Windows 10/11 (no OpenSSH client installation needed)
+- SSH public-key authentication, tried in this order:
+  1. The private key file explicitly set in the tunnel editor
+  2. Default keys `~/.ssh/id_ed25519`, `id_ecdsa`, `id_rsa` (encrypted keys are skipped)
+  3. ssh-agent (Windows OpenSSH named pipe / Pageant)
+- Password authentication and interactive prompts are not supported; `~/.ssh/config` is not read — enter host/port/user in the UI
+- Host keys are accepted automatically (equivalent to `StrictHostKeyChecking=no`); no `known_hosts` verification
+
+## Build & Run
+
+```powershell
+cargo build --release
+.\target\release\ssh-tunnel-manager.exe
+```
+
+On first run, click "New Tunnel" and fill in your server details. Configuration is saved automatically to `tunnels.json` next to the exe.
+
+Regenerate the embedded exe icon (rarely needed):
+
+```powershell
+cargo run --release --example make_ico
+```
+
+## Files
+
+| File | Description |
+|------|-------------|
+| `src/` | Application source (GUI, tunnel manager, native SSH, tray) |
+| `examples/make_ico.rs` | Generates `icon.ico` from the embedded SVG |
+| `build.rs` | Embeds `icon.ico` into the exe resources at build time |
+| `tunnels.json` | Tunnel configs + language setting (created at runtime) |
+| `tunnel-rs.log` | Full runtime log (created at runtime) |
+
+## Tips
+
+- Clicking the window's X only hides it to the tray; the process keeps running. To quit completely, use "Quit" in the tray menu or the bottom "Quit" button
+- "Connection refused / timeout" usually means the server is down or the port is closed; the app will not retry automatically — fix the issue and press the green ▶ to start again
+- Keepalives are sent every 3 seconds; 10 unanswered keepalives (~30 s) mark the link dead, then the backoff reconnect policy kicks in
+
+## License
+
+[MIT](LICENSE)
