@@ -104,6 +104,9 @@ pub struct TunnelConfig {
     /// None => 使用 ~/.ssh 默认密钥 / ssh-agent
     #[serde(default)]
     pub ssh_key: Option<String>,
+    /// 加密后的 SSH 口令（DPAPI 十六进制密文）；None => 无口令。
+    #[serde(default)]
+    pub ssh_password: Option<String>,
     pub forward: ForwardSpec,
     pub auto_reconnect: bool,
     /// 程序启动时自动开启
@@ -239,6 +242,7 @@ mod tests {
             ssh_port: 2222,
             ssh_user: "root".into(),
             ssh_key: Some("C:\\keys\\id_ed25519".into()),
+            ssh_password: None,
             forward: kind,
             auto_reconnect: true,
             enabled: false,

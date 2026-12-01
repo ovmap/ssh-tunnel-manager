@@ -8,6 +8,7 @@ mod icon;
 mod logger;
 mod manager;
 mod platform_win;
+mod security;
 mod ssh;
 mod tray;
 mod ui;

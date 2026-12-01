@@ -10,6 +10,7 @@ use russh::keys::{load_secret_key, HashAlg, PrivateKeyWithHashAlg};
 use tokio::net::TcpStream;
 
 use crate::config::TunnelConfig;
+use crate::security;
 
 /// TCP 连接 + SSH 握手各自的超时（对齐旧版 ConnectTimeout=8）。
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(8);
@@ -69,7 +70,7 @@ impl Handler for ClientHandler {
     }
 }
 
-/// 建立 TCP + SSH 会话并完成公钥认证。Err 为分类后的中文错误串。
+/// 建立 TCP + SSH 会话并完成认证（密钥或口令）。Err 为分类后的中文错误串。
 pub async fn connect_and_auth(
     cfg: &TunnelConfig,
     remote_target: Option<(String, u16)>,
@@ -111,7 +112,7 @@ pub async fn connect_and_auth(
     Ok(handle)
 }
 
-/// 公钥认证：显式密钥 > ~/.ssh 默认密钥 > ssh-agent。不支持口令/交互式输入。
+/// 认证：显式密钥 > ~/.ssh 默认密钥 > ssh-agent > 口令（保存的加密密码）。
 async fn authenticate(handle: &mut Handle<ClientHandler>, cfg: &TunnelConfig) -> Result<(), String> {
     let user = cfg.ssh_user.trim().to_string();
 
@@ -184,6 +185,16 @@ async fn authenticate(handle: &mut Handle<ClientHandler>, cfg: &TunnelConfig) ->
                 AgentOutcome::Unavailable => {}
             }
         }
+    }
+
+    // 4) 口令认证：无可用密钥/agent 时，用保存的加密口令兜底
+    if let Some(enc) = cfg.ssh_password.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+        let password = security::decrypt_password(enc).map_err(|_| "密码解密失败".to_string())?;
+        return match handle.authenticate_password(user, password).await {
+            Ok(r) if r.success() => Ok(()),
+            Ok(_) => Err("认证失败".into()),
+            Err(e) => Err(classify_russh_error(&e)),
+        };
     }
 
     Err(if tried {

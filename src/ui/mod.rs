@@ -19,7 +19,7 @@ use crate::i18n::{lang, set_lang, tr, tr_error, trf, Lang};
 use crate::logger::Logger;
 use crate::ssh::truncate_chars;
 use crate::tray::TrayCommand;
-use form::{FormAction, FormState};
+use form::{FormAction, FormState, TestState};
 
 pub struct App {
     configs: Vec<TunnelConfig>,
@@ -37,6 +37,8 @@ pub struct App {
     tray_rx: Option<Receiver<TrayCommand>>,
     browse_tx: Sender<String>,
     browse_rx: Receiver<String>,
+    test_tx: Sender<Result<(), String>>,
+    test_rx: Receiver<Result<(), String>>,
     /// 与托盘桥接线程共享：true 时允许窗口真正关闭
     quitting: Arc<AtomicBool>,
 }
@@ -171,6 +173,217 @@ fn paint_port_icon(p: &egui::Painter, c: egui::Pos2) {
     p.line_segment([c + egui::vec2(3.0, -6.0), c + egui::vec2(3.0, -2.0)], stroke);
 }
 
+/// 显示器图标（本地电脑）。
+pub(crate) fn paint_monitor(p: &egui::Painter, c: egui::Pos2, stroke: egui::Stroke) {
+    p.rect_stroke(
+        egui::Rect::from_center_size(c + egui::vec2(0.0, -3.0), egui::vec2(26.0, 17.0)),
+        1.5,
+        stroke,
+        egui::StrokeKind::Middle,
+    );
+    p.line_segment([c + egui::vec2(0.0, 5.5), c + egui::vec2(0.0, 9.0)], stroke);
+    p.line_segment([c + egui::vec2(-6.0, 9.0), c + egui::vec2(6.0, 9.0)], stroke);
+}
+
+/// 机箱图标（SSH / 远程服务器）。
+pub(crate) fn paint_server(p: &egui::Painter, c: egui::Pos2, stroke: egui::Stroke) {
+    let r = egui::Rect::from_center_size(c, egui::vec2(16.0, 24.0));
+    p.rect_stroke(r, 1.5, stroke, egui::StrokeKind::Middle);
+    for dy in [8.0, 16.0] {
+        p.line_segment(
+            [r.left_top() + egui::vec2(0.0, dy), r.right_top() + egui::vec2(0.0, dy)],
+            stroke,
+        );
+    }
+    for dy in [4.0, 12.0] {
+        p.circle_filled(egui::pos2(r.right() - 4.0, r.top() + dy), 1.5, stroke.color);
+    }
+}
+
+pub(crate) fn arrow_head(p: &egui::Painter, tip: egui::Pos2, dir: egui::Vec2, color: egui::Color32) {
+    let d = dir.normalized();
+    let n = egui::vec2(-d.y, d.x);
+    p.add(egui::Shape::convex_polygon(
+        vec![tip, tip - d * 7.0 + n * 3.5, tip - d * 7.0 - n * 3.5],
+        color,
+        egui::Stroke::NONE,
+    ));
+}
+
+pub(crate) fn dashed_line(p: &egui::Painter, a: egui::Pos2, b: egui::Pos2, stroke: egui::Stroke) {
+    let len = (b - a).length();
+    if len <= 0.0 {
+        return;
+    }
+    let d = (b - a) / len;
+    let mut t = 0.0;
+    while t < len {
+        p.line_segment([a + d * t, a + d * (t + 5.0).min(len)], stroke);
+        t += 9.0;
+    }
+}
+
+/// MobaXterm 式拓扑图：本地电脑 ⇄ SSH 服务器 → 远程服务器。
+/// 蓝色虚线双向箭头 = SSH 隧道；绿色实线箭头 = 转发方向（Remote 为反向监听）；
+/// 节点下方小字为地址/端口，绿色 = 监听/目标端口；右下角图例。
+pub fn paint_tunnel_diagram(
+    ui: &mut egui::Ui,
+    forward: &ForwardSpec,
+    ssh_host: &str,
+    ssh_port: u16,
+) {
+    let width = ui.available_width();
+    let (rect, _) = ui.allocate_exact_size(egui::vec2(width, 104.0), egui::Sense::hover());
+    let p = ui.painter();
+    let blue = egui::Color32::from_rgb(70, 130, 220);
+    let green = egui::Color32::from_rgb(60, 180, 90);
+    let icon_stroke = egui::Stroke::new(1.5, egui::Color32::from_rgb(140, 160, 190));
+    let weak = ui.visuals().weak_text_color();
+    let text = ui.visuals().text_color();
+    let small = egui::FontId::proportional(11.0);
+    let cy = rect.top() + 24.0;
+    let x_local = rect.left() + width * 0.15;
+    let x_ssh = rect.left() + width * 0.5;
+    let x_remote = rect.left() + width * 0.85;
+
+    paint_monitor(p, egui::pos2(x_local, cy), icon_stroke);
+    paint_server(p, egui::pos2(x_ssh, cy), icon_stroke);
+    paint_server(p, egui::pos2(x_remote, cy), icon_stroke);
+
+    // 左段：SSH 隧道（蓝色虚线双向箭头）
+    let a = egui::pos2(x_local + 18.0, cy);
+    let b = egui::pos2(x_ssh - 14.0, cy);
+    let d = (b - a).normalized();
+    dashed_line(p, a + d * 7.0, b - d * 7.0, egui::Stroke::new(1.4, blue));
+    arrow_head(p, b, d, blue);
+    arrow_head(p, a, -d, blue);
+    p.text(
+        egui::pos2((x_local + x_ssh) / 2.0, cy + 12.0),
+        egui::Align2::CENTER_CENTER,
+        tr("SSH 隧道"),
+        small.clone(),
+        blue,
+    );
+
+    // 右段：转发方向（绿色实线箭头）；Remote 是远程监听回流，方向相反
+    let (a, b, label) = match forward {
+        ForwardSpec::Remote { remote_port, .. } => (
+            egui::pos2(x_remote - 14.0, cy),
+            egui::pos2(x_ssh + 14.0, cy),
+            trf("远程端口 {}", &[&remote_port.to_string()]),
+        ),
+        ForwardSpec::Local { target_port, .. } => (
+            egui::pos2(x_ssh + 14.0, cy),
+            egui::pos2(x_remote - 18.0, cy),
+            trf("目标端口 {}", &[&target_port.to_string()]),
+        ),
+        ForwardSpec::Dynamic { .. } => (
+            egui::pos2(x_ssh + 14.0, cy),
+            egui::pos2(x_remote - 18.0, cy),
+            tr("任意目标").to_string(),
+        ),
+    };
+    p.arrow(a, b - a, egui::Stroke::new(1.6, green));
+    p.text(
+        egui::pos2((x_ssh + x_remote) / 2.0, cy + 12.0),
+        egui::Align2::CENTER_CENTER,
+        label,
+        small.clone(),
+        green,
+    );
+
+    // 节点名称 + 地址/端口
+    let (local_addr, local_color) = match forward {
+        ForwardSpec::Local { bind_addr, listen_port, .. }
+        | ForwardSpec::Dynamic { bind_addr, listen_port } => {
+            (format!("{bind_addr}:{listen_port}"), green)
+        }
+        ForwardSpec::Remote { target_host, target_port, .. } => {
+            (format!("{target_host}:{target_port}"), green)
+        }
+    };
+    let remote_addr = match forward {
+        ForwardSpec::Local { target_host, .. } => target_host.clone(),
+        ForwardSpec::Remote { bind_addr, .. } => bind_addr.clone(),
+        ForwardSpec::Dynamic { .. } => tr("任意主机").to_string(),
+    };
+    for (x, name) in [
+        (x_local, tr("本地电脑")),
+        (x_ssh, tr("SSH 服务器")),
+        (x_remote, tr("远程服务器")),
+    ] {
+        p.text(
+            egui::pos2(x, cy + 30.0),
+            egui::Align2::CENTER_CENTER,
+            name,
+            egui::FontId::proportional(12.0),
+            text,
+        );
+    }
+    for (x, addr, color) in [
+        (x_local, local_addr, local_color),
+        (x_ssh, format!("{ssh_host}:{ssh_port}"), weak),
+        (x_remote, remote_addr, weak),
+    ] {
+        p.text(
+            egui::pos2(x, cy + 44.0),
+            egui::Align2::CENTER_CENTER,
+            addr,
+            small.clone(),
+            color,
+        );
+    }
+
+    // 右下角图例：虚线=SSH 隧道，绿箭头=转发流量，绿点=监听/目标端口
+    let entries: [(u8, &str); 3] = [
+        (0, tr("SSH 隧道")),
+        (1, tr("转发流量")),
+        (2, tr("监听/目标端口")),
+    ];
+    let font = small;
+    let mut total = 0.0;
+    let sizes: Vec<f32> = entries
+        .iter()
+        .map(|(_, t)| p.layout_no_wrap(t.to_string(), font.clone(), text).size().x)
+        .collect();
+    for (i, w) in sizes.iter().enumerate() {
+        total += w + if i == 2 { 8.0 } else { 22.0 } + 4.0;
+        if i < 2 {
+            total += 12.0;
+        }
+    }
+    let mut x = rect.right() - total;
+    let ly = rect.bottom() - 8.0;
+    for (i, (kind, t)) in entries.iter().enumerate() {
+        let color = if *kind == 0 { blue } else { green };
+        match kind {
+            0 => dashed_line(
+                p,
+                egui::pos2(x, ly),
+                egui::pos2(x + 22.0, ly),
+                egui::Stroke::new(1.4, blue),
+            ),
+            1 => p.arrow(
+                egui::pos2(x, ly),
+                egui::vec2(22.0, 0.0),
+                egui::Stroke::new(1.4, green),
+            ),
+            _ => {
+                p.circle_filled(egui::pos2(x + 4.0, ly), 3.0, green);
+            }
+        }
+        x += if *kind == 2 { 8.0 } else { 22.0 } + 4.0;
+        p.text(
+            egui::pos2(x, ly),
+            egui::Align2::LEFT_CENTER,
+            *t,
+            font.clone(),
+            color,
+        );
+        x += sizes[i] + 12.0;
+    }
+}
+
 /// 行内小图标按钮：悬停/按下有底色，带提示文本。
 fn icon_button(ui: &mut egui::Ui, rect: egui::Rect, id: egui::Id, icon: RowIcon) -> egui::Response {
     let resp = ui.interact(rect, id, egui::Sense::click());
@@ -260,6 +473,7 @@ impl App {
         tray_rx: Receiver<TrayCommand>,
     ) -> App {
         let (browse_tx, browse_rx) = mpsc::channel();
+        let (test_tx, test_rx) = mpsc::channel();
         App {
             configs,
             selected: None,
@@ -276,6 +490,8 @@ impl App {
             tray_rx: Some(tray_rx),
             browse_tx,
             browse_rx,
+            test_tx,
+            test_rx,
             quitting: Arc::new(AtomicBool::new(false)),
         }
     }
@@ -396,6 +612,14 @@ impl eframe::App for App {
                 form.ssh_key = path;
             }
         }
+        while let Ok(result) = self.test_rx.try_recv() {
+            if let Some(form) = &mut self.dialog {
+                form.test_state = Some(match result {
+                    Ok(()) => TestState::Success,
+                    Err(e) => TestState::Failed(e),
+                });
+            }
+        }
         // 点 X => 藏进托盘；只有 quitting（托盘退出/工具栏退出）才放行
         if ctx.input(|i| i.viewport().close_requested())
             && !self.quitting.load(Ordering::Relaxed)
@@ -428,7 +652,7 @@ impl eframe::App for App {
 
         // 编辑对话框
         let action = if let Some(form) = &mut self.dialog {
-            Some(form.render(&ctx, &self.browse_tx))
+            Some(form.render(&ctx, &self.browse_tx, &self.test_tx))
         } else {
             None
         };
@@ -600,17 +824,26 @@ impl App {
                 ui.strong(&cfg.name);
                 ui.weak(cfg.forward.kind_name());
             });
+            paint_tunnel_diagram(ui, &cfg.forward, &cfg.ssh_host, cfg.ssh_port);
+            let auth = if let Some(k) = cfg.ssh_key.as_deref().filter(|k| !k.trim().is_empty()) {
+                k.to_string()
+            } else if cfg
+                .ssh_password
+                .as_deref()
+                .map(|p| !p.trim().is_empty())
+                .unwrap_or(false)
+            {
+                tr("密码已保存").to_string()
+            } else {
+                tr("默认 (~/.ssh 密钥 / agent)").to_string()
+            };
             ui.label(trf(
-                "服务器: {}@{}:{}    密钥: {}",
+                "服务器: {}@{}:{}    认证: {}",
                 &[
                     cfg.ssh_user.as_str(),
                     cfg.ssh_host.as_str(),
                     &cfg.ssh_port.to_string(),
-                    tr(cfg
-                        .ssh_key
-                        .as_deref()
-                        .filter(|k| !k.trim().is_empty())
-                        .unwrap_or("默认 (~/.ssh 密钥 / agent)")),
+                    &auth,
                 ],
             ));
             ui.label(trf("转发: {}", &[&cfg.forward.summary()]));
@@ -925,6 +1158,7 @@ mod tests {
             ssh_port: 22,
             ssh_user: "root".into(),
             ssh_key: None,
+            ssh_password: None,
             forward: ForwardSpec::Dynamic {
                 bind_addr: "127.0.0.1".into(),
                 listen_port: 1080,
@@ -951,6 +1185,48 @@ mod tests {
         let saved = ConfigFile::load(&app.config_path).unwrap();
         assert!(saved.tunnels.is_empty());
         std::fs::remove_file(&app.config_path).ok();
+    }
+
+    #[test]
+    fn diagram_renders_all_kinds_headless() {
+        let ctx = egui::Context::default();
+        for forward in [
+            ForwardSpec::Local {
+                bind_addr: "127.0.0.1".into(),
+                listen_port: 8080,
+                target_host: "db.internal".into(),
+                target_port: 3306,
+            },
+            ForwardSpec::Remote {
+                bind_addr: "0.0.0.0".into(),
+                remote_port: 2222,
+                target_host: "127.0.0.1".into(),
+                target_port: 22,
+            },
+            ForwardSpec::Dynamic {
+                bind_addr: "127.0.0.1".into(),
+                listen_port: 1080,
+            },
+        ] {
+            for width in [440.0, 900.0] {
+                ctx.begin_pass(egui::RawInput {
+                    screen_rect: Some(egui::Rect::from_min_size(
+                        egui::Pos2::ZERO,
+                        egui::vec2(width, 300.0),
+                    )),
+                    ..Default::default()
+                });
+                egui::Window::new("diagram_test")
+                    .fixed_size(egui::vec2(width, 140.0))
+                    .show(&ctx, |ui| {
+                        paint_tunnel_diagram(ui, &forward, "host.example", 22);
+                    });
+                let mut out = ctx.end_pass();
+                // 无渲染后端：字体纹理 delta 无人消费，按 epaint 约定显式 clear
+                out.textures_delta.clear();
+                assert!(!out.shapes.is_empty());
+            }
+        }
     }
 
     #[test]

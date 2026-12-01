@@ -695,6 +695,7 @@ mod tests {
             ssh_port: port,
             ssh_user: "nobody".into(),
             ssh_key: None,
+            ssh_password: None,
             forward: ForwardSpec::Local {
                 bind_addr: "127.0.0.1".into(),
                 listen_port: 18099,
