@@ -154,6 +154,15 @@ static EN: &[(&str, &str)] = &[
     ("连接成功", "Connection succeeded"),
     ("连接失败: {}", "Connection failed: {}"),
     ("密码加密失败", "Failed to encrypt password"),
+    // 内网穿透预设
+    ("内网穿透", "NAT traversal"),
+    ("内网服务", "LAN service"),
+    ("公网用户", "Public user"),
+    ("内网服务地址", "LAN service host"),
+    ("内网服务端口", "LAN service port"),
+    ("公网访问端口", "Public access port"),
+    ("绑定地址固定 0.0.0.0", "Bind address fixed to 0.0.0.0"),
+    ("SSH 隧道管理器 - Windows 内网穿透", "SSH Tunnel Manager - Windows NAT Traversal"),
 ];
 
 /// 精确查表翻译；中文模式或未命中时原样返回。

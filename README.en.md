@@ -1,5 +1,7 @@
 # SSH Tunnel Manager
 
+**Windows NAT traversal · Graphical SSH tunnel management**
+
 [中文](README.md)
 
 A Windows SSH tunneling (port forwarding) manager written in Rust + egui, with a UI inspired by MobaXterm Tunneling. SSH is implemented natively in-process via [russh](https://crates.io/crates/russh) — **no system `ssh.exe` required**, fast startup, no child processes. Single portable executable — config and logs live next to the exe, no installation required.
@@ -8,6 +10,7 @@ A Windows SSH tunneling (port forwarding) manager written in Rust + egui, with a
 
 - **Native SSH**: in-process implementation on russh + tokio, no OpenSSH client needed; each tunnel is a lightweight async task
 - **Three forwarding types**: local `-L`, remote `-R`, and dynamic SOCKS proxy `-D` (SOCKS4/4a/5), with IPv6 bind address support
+- **NAT traversal preset**: a beginner-friendly wrapper around remote forwarding — expose a LAN service to the internet by filling in just the service address/port and a public port (requires GatewayPorts on the server; in-app guidance included)
 - **MobaXterm-style list**: type badge, status indicator, name, forwarding port, SSH server, SSH login and SSH port at a glance; per-row icon buttons for start/stop, edit and delete
 - **Password authentication**: falls back to password login when all public keys fail; passwords are stored encrypted with Windows DPAPI
 - **Connection test**: one-click SSH connectivity test in the tunnel editor; MobaXterm-style forwarding topology diagram in the editor and details panel

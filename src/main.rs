@@ -98,7 +98,7 @@ fn main() -> anyhow::Result<()> {
     let ui_log = log.clone();
     let ui_cmd_tx = cmd_tx.clone();
     let result = eframe::run_native(
-        i18n::tr("SSH 隧道管理器"),
+        &i18n::tr("SSH 隧道管理器 - Windows 内网穿透"),
         native_options,
         Box::new(move |cc| {
             load_cjk_font(&cc.egui_ctx);

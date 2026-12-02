@@ -739,7 +739,7 @@ impl App {
                         self.persist();
                         crate::tray::refresh_texts();
                         ui.ctx().send_viewport_cmd(egui::ViewportCommand::Title(
-                            tr("SSH 隧道管理器").to_string(),
+                            tr("SSH 隧道管理器 - Windows 内网穿透").to_string(),
                         ));
                         ui.ctx().request_repaint();
                     }

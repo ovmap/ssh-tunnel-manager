@@ -1,5 +1,7 @@
 # SSH 隧道管理器
 
+**Windows 内网穿透 · 图形化 SSH 隧道管理**
+
 [English](README.en.md)
 
 一个 Windows 下的 SSH 隧道（端口转发）管理工具，Rust + egui 编写，界面参考 MobaXterm Tunneling。SSH 协议由 [russh](https://crates.io/crates/russh) 在进程内原生实现，**不依赖系统 `ssh.exe`**，启动快、无子进程。单文件绿色便携，配置与日志跟随 exe 所在目录，无需安装。
@@ -8,6 +10,7 @@
 
 - **原生 SSH**：基于 russh + tokio 的进程内实现，无需安装 OpenSSH 客户端；每条隧道是一个异步任务，开销极低
 - **三种转发类型**：本地转发 `-L`、远程转发 `-R`、动态 SOCKS 代理 `-D`（SOCKS4/4a/5），支持 IPv6 绑定地址
+- **内网穿透预设**：面向新手的远程转发包装，只需填内网服务地址/端口和公网访问端口，即可把内网服务暴露到公网（服务器需开启 GatewayPorts，界面内置指引）
 - **MobaXterm 风格列表**：类型徽章、状态指示、名称、转发端口、SSH 服务器、SSH 登录、SSH 端口一目了然；每行内置 启动/停止、编辑、删除 小图标按钮
 - **密码认证**：公钥全部失败后回退到口令登录，口令经 Windows DPAPI 加密后落盘
 - **测试连接**：编辑对话框内一键测试 SSH 连通性；对话框与详情面板附 MobaXterm 风格转发拓扑图

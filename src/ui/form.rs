@@ -13,6 +13,8 @@ pub enum Kind {
     Local,
     Remote,
     Dynamic,
+    /// 内网穿透：Remote 的小白预设，绑定地址固定 0.0.0.0。
+    Nat,
 }
 
 /// 表单字段全部用 String 保存，切换类型时公共值天然保留。
@@ -78,15 +80,17 @@ fn field_line(
     digits: bool,
 ) {
     let weak = ui.visuals().weak_text_color();
-    ui.painter().text(
-        egui::pos2(x, y),
-        egui::Align2::LEFT_TOP,
-        label,
-        egui::FontId::proportional(10.5),
-        weak,
+    // 子 UI 流式布局：标签与输入框由 egui 保证间距，杜绝 painter/put 坐标重叠
+    let rect = egui::Rect::from_min_size(egui::pos2(x, y), egui::vec2(w, 40.0));
+    let mut cui = ui.new_child(
+        egui::UiBuilder::new()
+            .max_rect(rect)
+            .layout(egui::Layout::top_down(egui::Align::Min)),
     );
-    let er = egui::Rect::from_min_size(egui::pos2(x, y + 14.0), egui::vec2(w, 20.0));
-    let r = ui.put(er, egui::TextEdit::singleline(val).desired_width(w));
+    cui.set_width(w);
+    cui.label(egui::RichText::new(label).size(10.5).color(weak));
+    cui.add_space(2.0);
+    let r = cui.add(egui::TextEdit::singleline(val).desired_width(w));
     if digits && r.changed() {
         sanitize_port(val);
     }
@@ -194,7 +198,7 @@ impl FormState {
                 target_host,
                 target_port,
             } => {
-                f.kind = Kind::Remote;
+                f.kind = if bind_addr == "0.0.0.0" { Kind::Nat } else { Kind::Remote };
                 f.bind_addr = bind_addr.clone();
                 f.remote_port = remote_port.to_string();
                 f.target_host = target_host.clone();
@@ -222,8 +226,12 @@ impl FormState {
                 target_host: self.target_host.trim().to_string(),
                 target_port: port(&self.target_port),
             },
-            Kind::Remote => ForwardSpec::Remote {
-                bind_addr: self.bind_addr.trim().to_string(),
+            Kind::Remote | Kind::Nat => ForwardSpec::Remote {
+                bind_addr: if self.kind == Kind::Nat {
+                    "0.0.0.0".into()
+                } else {
+                    self.bind_addr.trim().to_string()
+                },
                 remote_port: port(&self.remote_port),
                 target_host: self.target_host.trim().to_string(),
                 target_port: port(&self.target_port),
@@ -301,12 +309,13 @@ impl FormState {
             .show(ctx, |ui| {
                 ui.set_min_width(640.0);
 
-                // 名称 + 转发类型
+                // 名称 + 转发类型（内网穿透置首；R/N 也可用拓扑图区的小开关切换）
                 ui.horizontal(|ui| {
                     ui.label(tr("名称"));
                     ui.add(egui::TextEdit::singleline(&mut self.name).desired_width(170.0));
                     ui.separator();
                     ui.label(tr("转发类型:"));
+                    ui.radio_value(&mut self.kind, Kind::Nat, tr("内网穿透"));
                     ui.radio_value(&mut self.kind, Kind::Local, tr("本地 (-L)"));
                     ui.radio_value(&mut self.kind, Kind::Remote, tr("远程 (-R)"));
                     ui.radio_value(&mut self.kind, Kind::Dynamic, tr("SOCKS (-D)"));
@@ -352,7 +361,7 @@ impl FormState {
                 // 拓扑图编辑区：输入框直接画在节点图标上，仿 MobaXterm
                 let width = ui.available_width().max(600.0);
                 let (area, _) =
-                    ui.allocate_exact_size(egui::vec2(width, 172.0), egui::Sense::hover());
+                    ui.allocate_exact_size(egui::vec2(width, 184.0), egui::Sense::hover());
                 let node_w = 150.0;
                 let gap = (width - 3.0 * node_w) / 2.0;
                 let xs = [
@@ -363,7 +372,7 @@ impl FormState {
                 let icon_y = area.top() + 20.0;
                 let title_y = area.top() + 42.0;
                 let card_top = area.top() + 52.0;
-                let card_h = 96.0;
+                let card_h = 108.0;
                 let cx = |i: usize| xs[i] - node_w / 2.0 + 14.0;
                 let cw = node_w - 28.0;
 
@@ -381,9 +390,11 @@ impl FormState {
                         );
                         draw_card(p, rect, card_stroke);
                     }
-                    draw_node(p, xs[0], icon_y, title_y, tr("本地电脑"), NodeIcon::Monitor, stroke, text_color);
+                    let left_title = if self.kind == Kind::Nat { tr("内网服务") } else { tr("本地电脑") };
+                    let right_title = if self.kind == Kind::Nat { tr("公网用户") } else { tr("远程服务器") };
+                    draw_node(p, xs[0], icon_y, title_y, left_title, NodeIcon::Monitor, stroke, text_color);
                     draw_node(p, xs[1], icon_y, title_y, tr("SSH 服务器"), NodeIcon::Server, stroke, text_color);
-                    draw_node(p, xs[2], icon_y, title_y, tr("远程服务器"), NodeIcon::Server, stroke, text_color);
+                    draw_node(p, xs[2], icon_y, title_y, right_title, NodeIcon::Server, stroke, text_color);
 
                     // 连接线：本地↔SSH 蓝色虚线双向；SSH↔远程 绿色实线（方向随类型）
                     let blue = egui::Color32::from_rgb(70, 130, 220);
@@ -402,7 +413,7 @@ impl FormState {
                         blue,
                     );
                     let (fa, fb) = match self.kind {
-                        Kind::Remote => (
+                        Kind::Remote | Kind::Nat => (
                             egui::pos2(xs[2] - node_w / 2.0 + 4.0, icon_y),
                             egui::pos2(xs[1] + node_w / 2.0 - 4.0, icon_y),
                         ),
@@ -426,24 +437,43 @@ impl FormState {
 
                 // SSH 节点（中间，固定）
                 field_line(ui, cx(1), card_top + 8.0, cw, tr("SSH 服务器"), &mut self.ssh_host, false);
-                field_line(ui, cx(1), card_top + 50.0, cw, tr("SSH 端口"), &mut self.ssh_port, true);
+                field_line(ui, cx(1), card_top + 56.0, cw, tr("SSH 端口"), &mut self.ssh_port, true);
 
                 match self.kind {
                     Kind::Local => {
                         field_line(ui, cx(0), card_top + 8.0, cw, tr("本地监听地址"), &mut self.bind_addr, false);
-                        field_line(ui, cx(0), card_top + 50.0, cw, tr("本地监听端口"), &mut self.listen_port, true);
+                        field_line(ui, cx(0), card_top + 56.0, cw, tr("本地监听端口"), &mut self.listen_port, true);
                         field_line(ui, cx(2), card_top + 8.0, cw, tr("目标主机"), &mut self.target_host, false);
-                        field_line(ui, cx(2), card_top + 50.0, cw, tr("目标端口"), &mut self.target_port, true);
+                        field_line(ui, cx(2), card_top + 56.0, cw, tr("目标端口"), &mut self.target_port, true);
                     }
                     Kind::Remote => {
                         field_line(ui, cx(0), card_top + 8.0, cw, tr("目标主机"), &mut self.target_host, false);
-                        field_line(ui, cx(0), card_top + 50.0, cw, tr("目标端口"), &mut self.target_port, true);
+                        field_line(ui, cx(0), card_top + 56.0, cw, tr("目标端口"), &mut self.target_port, true);
                         field_line(ui, cx(2), card_top + 8.0, cw, tr("远程绑定地址"), &mut self.bind_addr, false);
-                        field_line(ui, cx(2), card_top + 50.0, cw, tr("远程端口"), &mut self.remote_port, true);
+                        field_line(ui, cx(2), card_top + 56.0, cw, tr("远程端口"), &mut self.remote_port, true);
+                    }
+                    Kind::Nat => {
+                        field_line(ui, cx(0), card_top + 8.0, cw, tr("内网服务地址"), &mut self.target_host, false);
+                        field_line(ui, cx(0), card_top + 56.0, cw, tr("内网服务端口"), &mut self.target_port, true);
+                        field_line(ui, cx(2), card_top + 8.0, cw, tr("公网访问端口"), &mut self.remote_port, true);
+                        let wr = egui::Rect::from_min_size(
+                            egui::pos2(cx(2), card_top + 56.0),
+                            egui::vec2(cw, 20.0),
+                        );
+                        let mut wui = ui.new_child(
+                            egui::UiBuilder::new()
+                                .max_rect(wr)
+                                .layout(egui::Layout::top_down(egui::Align::Min)),
+                        );
+                        wui.label(
+                            egui::RichText::new(tr("绑定地址固定 0.0.0.0"))
+                                .size(10.5)
+                                .color(ui.visuals().weak_text_color()),
+                        );
                     }
                     Kind::Dynamic => {
                         field_line(ui, cx(0), card_top + 8.0, cw, tr("监听地址"), &mut self.bind_addr, false);
-                        field_line(ui, cx(0), card_top + 50.0, cw, tr("监听端口"), &mut self.listen_port, true);
+                        field_line(ui, cx(0), card_top + 56.0, cw, tr("监听端口"), &mut self.listen_port, true);
                     }
                 }
 
@@ -561,6 +591,10 @@ mod tests {
         }
         form.kind = Kind::Dynamic;
         assert!(matches!(form.build_config().forward, ForwardSpec::Dynamic { .. }));
+        form.kind = Kind::Nat;
+        assert!(matches!(form.build_config().forward, ForwardSpec::Remote { .. }));
+        form.kind = Kind::Local;
+        assert_eq!(form.target_port, "3306");
     }
 
     #[test]
@@ -590,6 +624,12 @@ mod tests {
                 target_host: "127.0.0.1".into(),
                 target_port: 22,
             },
+            ForwardSpec::Remote {
+                bind_addr: "0.0.0.0".into(),
+                remote_port: 2222,
+                target_host: "127.0.0.1".into(),
+                target_port: 80,
+            },
             ForwardSpec::Dynamic {
                 bind_addr: "0.0.0.0".into(),
                 listen_port: 1081,
@@ -599,5 +639,49 @@ mod tests {
             let form = FormState::from_config(&cfg);
             assert_eq!(form.build_config(), cfg);
         }
+    }
+
+    #[test]
+    fn nat_preset_forces_wildcard_bind() {
+        let mut form = FormState::new_blank();
+        form.kind = Kind::Nat;
+        form.bind_addr = "127.0.0.1".into();
+        match form.build_config().forward {
+            ForwardSpec::Remote { bind_addr, remote_port, target_port, .. } => {
+                assert_eq!(bind_addr, "0.0.0.0");
+                assert_eq!(remote_port, 2222);
+                assert_eq!(target_port, 80);
+            }
+            _ => panic!("应为 Remote"),
+        }
+    }
+
+    #[test]
+    fn remote_wildcard_backfills_as_nat() {
+        let mut cfg = TunnelConfig {
+            id: "id-nat".into(),
+            name: "穿透".into(),
+            ssh_host: "host.example".into(),
+            ssh_port: 22,
+            ssh_user: "root".into(),
+            ssh_key: None,
+            ssh_password: None,
+            forward: ForwardSpec::Remote {
+                bind_addr: "0.0.0.0".into(),
+                remote_port: 2222,
+                target_host: "127.0.0.1".into(),
+                target_port: 80,
+            },
+            auto_reconnect: true,
+            enabled: false,
+        };
+        assert_eq!(FormState::from_config(&cfg).kind, Kind::Nat);
+        cfg.forward = ForwardSpec::Remote {
+            bind_addr: "127.0.0.1".into(),
+            remote_port: 2222,
+            target_host: "127.0.0.1".into(),
+            target_port: 80,
+        };
+        assert_eq!(FormState::from_config(&cfg).kind, Kind::Remote);
     }
 }

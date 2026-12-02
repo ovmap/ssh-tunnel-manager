@@ -4,7 +4,6 @@
 fn main() {
     #[cfg(windows)]
     {
-        println!("cargo:rerun-if-changed=icon.ico");
         let mut res = winresource::WindowsResource::new();
         res.set_icon("icon.ico");
         res.compile().expect("嵌入 exe 图标失败");
