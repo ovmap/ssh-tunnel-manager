@@ -114,6 +114,16 @@ pub struct TunnelConfig {
 }
 
 impl TunnelConfig {
+    /// 复制隧道：沿用全部参数，新 id、名称加副本后缀。
+    /// enabled 置 false，避免副本带着原端口在下次启动时自动开启造成冲突。
+    pub fn duplicated(&self) -> TunnelConfig {
+        let mut c = self.clone();
+        c.id = uuid::Uuid::new_v4().to_string();
+        c.name = trf("{} (副本)", &[&self.name]);
+        c.enabled = false;
+        c
+    }
+
     /// 保存前校验，返回第一条错误。
     pub fn validate(&self) -> Result<(), String> {
         if self.name.trim().is_empty() {
@@ -297,6 +307,26 @@ mod tests {
             listen_port: 0,
         };
         assert!(c.validate().is_err());
+    }
+
+    #[test]
+    fn duplicate_keeps_params_but_new_identity() {
+        let mut cfg = sample(ForwardSpec::Local {
+            bind_addr: "0.0.0.0".into(),
+            listen_port: 8080,
+            target_host: "db.internal".into(),
+            target_port: 3306,
+        });
+        cfg.enabled = true;
+        let copy = cfg.duplicated();
+        assert_ne!(copy.id, cfg.id);
+        assert_eq!(copy.name, "测试隧道 (副本)");
+        assert!(!copy.enabled);
+        assert_eq!(copy.forward, cfg.forward);
+        assert_eq!(copy.ssh_host, cfg.ssh_host);
+        assert_eq!(copy.ssh_port, cfg.ssh_port);
+        assert_eq!(copy.ssh_key, cfg.ssh_key);
+        assert_eq!(copy.auto_reconnect, cfg.auto_reconnect);
     }
 
     #[test]

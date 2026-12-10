@@ -27,13 +27,22 @@ use ssh_tunnel_manager::events::{Command, Event, TunnelState, TunnelStatus};
 use ssh_tunnel_manager::form::{sanitize_port, FormState, Kind, TestState};
 use ssh_tunnel_manager::i18n::{tr, tr_error, trf};
 use ssh_tunnel_manager::logger::Logger;
-use ssh_tunnel_manager::tray::{self, TrayCommand};
-use ssh_tunnel_manager::{manager, platform_win, ssh};
+use ssh_tunnel_manager::{manager, platform_win, security, ssh};
 
 enum Mode {
     List,
     Edit { form: FormState, field: usize },
     ConfirmDelete { id: String, name: String },
+    /// 认证失败时的凭据补充框：只含密码/密钥。
+    /// tunnel_id 为 None 表示来自编辑表单的测试连接，edit 保存被中断的表单。
+    Auth {
+        tunnel_id: Option<String>,
+        name: String,
+        key_path: String,
+        password: String,
+        field: usize,
+        edit: Option<(FormState, usize)>,
+    },
 }
 
 struct App {
@@ -51,16 +60,6 @@ struct App {
     event_rx: Receiver<Event>,
     test_tx: Sender<Result<(), String>>,
     test_rx: Receiver<Result<(), String>>,
-    tray_rx: Receiver<TrayCommand>,
-    /// 托盘创建成功时 q 最小化到托盘；失败则 q 直接退出
-    tray_available: bool,
-}
-
-/// 按键处理结果。
-enum KeyOutcome {
-    Continue,
-    Quit,
-    Hide,
 }
 
 /// 编辑表单的字段顺序（随转发类型变化）。
@@ -301,21 +300,80 @@ impl App {
         });
     }
 
-    fn handle_key(&mut self, key: KeyEvent) -> KeyOutcome {
+    /// 认证失败：弹出凭据补充框（预填现有密钥/解密后的密码）。
+    fn open_auth(&mut self, id: &str) {
+        let Some(cfg) = self.configs.iter().find(|c| c.id == id) else {
+            return;
+        };
+        let password = cfg
+            .ssh_password
+            .as_deref()
+            .and_then(|s| security::decrypt_password(s).ok())
+            .unwrap_or_default();
+        self.mode = Mode::Auth {
+            tunnel_id: Some(id.to_string()),
+            name: cfg.name.clone(),
+            key_path: cfg.ssh_key.clone().unwrap_or_default(),
+            password,
+            field: 0,
+            edit: None,
+        };
+    }
+
+    /// 凭据框确认：加密保存凭据；隧道场景重启连接，表单场景回填并重测。
+    fn submit_auth(
+        &mut self,
+        tunnel_id: Option<String>,
+        key_path: String,
+        password: String,
+        edit: Option<(FormState, usize)>,
+    ) {
+        let key_path = key_path.trim().to_string();
+        let password = password.trim().to_string();
+        let enc = if password.is_empty() {
+            None
+        } else {
+            match security::encrypt_password(&password) {
+                Ok(s) => Some(s),
+                Err(e) => {
+                    self.notice =
+                        Some((format!("{}: {e}", tr("密码加密失败")), Instant::now()));
+                    return;
+                }
+            }
+        };
+        match tunnel_id {
+            Some(id) => {
+                let Some(cfg) = self.configs.iter_mut().find(|c| c.id == id) else {
+                    return;
+                };
+                cfg.ssh_key = if key_path.is_empty() { None } else { Some(key_path) };
+                cfg.ssh_password = enc;
+                let cfg = cfg.clone();
+                self.save_configs();
+                let _ = self.cmd_tx.send(Command::Start(cfg));
+            }
+            None => {
+                if let Some((mut form, field)) = edit {
+                    form.ssh_key = key_path;
+                    form.ssh_password = password;
+                    self.start_test(&mut form);
+                    self.mode = Mode::Edit { form, field };
+                }
+            }
+        }
+    }
+
+    /// 返回 true 表示退出程序。
+    fn handle_key(&mut self, key: KeyEvent) -> bool {
         if key.code == KeyCode::Char('c') && key.modifiers.contains(KeyModifiers::CONTROL) {
-            return KeyOutcome::Quit;
+            return true;
         }
         // 取出 mode 独占处理，避免 form/id 借用与 self 可变借用冲突
         let mode = std::mem::replace(&mut self.mode, Mode::List);
         match mode {
             Mode::List => match key.code {
-                KeyCode::Char('q') => {
-                    return if self.tray_available {
-                        KeyOutcome::Hide
-                    } else {
-                        KeyOutcome::Quit
-                    };
-                }
+                KeyCode::Char('q') => return true,
                 KeyCode::Up | KeyCode::Char('k') => {
                     if !self.configs.is_empty() {
                         let i = self.table.selected().unwrap_or(0);
@@ -343,6 +401,15 @@ impl App {
                             form: FormState::from_config(cfg),
                             field: 0,
                         };
+                    }
+                }
+                KeyCode::Char('c') => {
+                    if let Some(cfg) = self.selected() {
+                        let copy = cfg.duplicated();
+                        self.configs.push(copy);
+                        self.save_configs();
+                        self.table.select(Some(self.configs.len() - 1));
+                        self.notice = Some((tr("已复制").to_string(), Instant::now()));
                     }
                 }
                 KeyCode::Char('d') => {
@@ -434,8 +501,60 @@ impl App {
                 KeyCode::Char('n') | KeyCode::Esc => {}
                 _ => self.mode = Mode::ConfirmDelete { id, name },
             },
+            Mode::Auth {
+                tunnel_id,
+                name,
+                mut key_path,
+                mut password,
+                mut field,
+                edit,
+            } => {
+                match key.code {
+                    KeyCode::Esc => {
+                        if let Some((form, f)) = edit {
+                            self.mode = Mode::Edit { form, field: f };
+                        }
+                        return false;
+                    }
+                    KeyCode::Enter => {
+                        self.submit_auth(tunnel_id, key_path, password, edit);
+                        return false;
+                    }
+                    KeyCode::Up | KeyCode::Down | KeyCode::Tab | KeyCode::BackTab => {
+                        field = 1 - field;
+                    }
+                    KeyCode::Backspace => {
+                        if field == 0 {
+                            password.pop();
+                        } else {
+                            key_path.pop();
+                        }
+                    }
+                    KeyCode::Char(c) => {
+                        if !key
+                            .modifiers
+                            .intersects(KeyModifiers::CONTROL | KeyModifiers::ALT)
+                        {
+                            if field == 0 {
+                                password.push(c);
+                            } else {
+                                key_path.push(c);
+                            }
+                        }
+                    }
+                    _ => {}
+                }
+                self.mode = Mode::Auth {
+                    tunnel_id,
+                    name,
+                    key_path,
+                    password,
+                    field,
+                    edit,
+                };
+            }
         }
-        KeyOutcome::Continue
+        false
     }
 }
 
@@ -553,19 +672,14 @@ fn render_list(f: &mut Frame, app: &mut App) {
     );
 
     // 帮助/提示行
-    let help_text = if app.tray_available {
-        tr("上下 选择  Enter 启停  a 新建  e 编辑  d 删除  r 重连  q 最小化到托盘")
-    } else {
-        tr("上下 选择  Enter 启停  a 新建  e 编辑  d 删除  r 重连  q 退出")
-    };
     let help = if let Some((msg, at)) = &app.notice {
         if at.elapsed() < Duration::from_secs(3) {
             Span::styled(msg.clone(), Style::default().fg(Color::Green))
         } else {
-            Span::raw(help_text)
+            Span::raw(tr("上下 选择  Enter 启停  a 新建  c 复制  e 编辑  d 删除  r 重连  q 退出"))
         }
     } else {
-        Span::raw(help_text)
+        Span::raw(tr("上下 选择  Enter 启停  a 新建  c 复制  e 编辑  d 删除  r 重连  q 退出"))
     };
     f.render_widget(Paragraph::new(Line::from(help)), chunks[3]);
 }
@@ -673,11 +787,79 @@ fn render_confirm(f: &mut Frame, name: &str) {
     );
 }
 
+fn render_auth(
+    f: &mut Frame,
+    for_form: bool,
+    name: &str,
+    key_path: &str,
+    password: &str,
+    selected: usize,
+) {
+    let area = f.area();
+    let v = Layout::vertical([
+        Constraint::Fill(1),
+        Constraint::Length(8),
+        Constraint::Fill(1),
+    ])
+    .split(area);
+    let h = Layout::horizontal([
+        Constraint::Fill(1),
+        Constraint::Length(64),
+        Constraint::Fill(1),
+    ])
+    .split(v[1]);
+    let msg = if for_form {
+        tr("认证失败，请输入密码或密钥").to_string()
+    } else {
+        trf("隧道「{}」认证失败，请输入密码或密钥后重试。", &[name])
+    };
+    let mut lines = vec![
+        Line::from(Span::styled(msg, Style::default().fg(Color::Red))),
+        Line::from(""),
+    ];
+    for (i, (label, value)) in [
+        (tr("SSH 密码"), "*".repeat(password.chars().count())),
+        (tr("密钥路径 (可空)"), key_path.to_string()),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let mark = if i == selected { "> " } else { "  " };
+        let style = if i == selected {
+            Style::default().fg(Color::Yellow).add_modifier(Modifier::BOLD)
+        } else {
+            Style::default()
+        };
+        lines.push(Line::from(vec![
+            Span::styled(format!("{mark}{:<14}", label), style),
+            Span::styled(value, style),
+        ]));
+    }
+    lines.push(Line::from(""));
+    lines.push(Line::from(tr("上下/Tab 切字段  Enter 确认  Esc 取消")));
+    f.render_widget(
+        Paragraph::new(lines).block(
+            Block::bordered()
+                .title(format!(" {} ", tr("输入 SSH 凭据")))
+                .border_style(Style::default().fg(Color::Red)),
+        ),
+        h[1],
+    );
+}
+
 fn ui(f: &mut Frame, app: &mut App) {
     match &app.mode {
         Mode::List => render_list(f, app),
         Mode::Edit { form, field } => render_edit(f, form, *field),
         Mode::ConfirmDelete { name, .. } => render_confirm(f, name),
+        Mode::Auth {
+            tunnel_id,
+            name,
+            key_path,
+            password,
+            field,
+            ..
+        } => render_auth(f, tunnel_id.is_none(), name, key_path, password, *field),
     }
 }
 
@@ -733,13 +915,8 @@ fn main() -> anyhow::Result<()> {
     execute!(io::stdout(), EnterAlternateScreen)?;
     let mut terminal = Terminal::new(CrosstermBackend::new(io::stdout()))?;
 
-    // 系统托盘：q 收起后进程常驻跑隧道，托盘菜单/双击恢复界面或退出
-    let (tray_rx, mut tray_handle) = tray::spawn();
-
     let (test_tx, test_rx) = mpsc::channel();
     let mut app = App {
-        tray_rx,
-        tray_available: tray_handle.is_some(),
         table: TableState::default().with_selected(if configs.is_empty() { None } else { Some(0) }),
         configs,
         config_path,
@@ -756,56 +933,48 @@ fn main() -> anyhow::Result<()> {
         test_rx,
     };
 
-    let mut hidden = false;
-    let mut quit = false;
     loop {
         while let Ok(Event::Status(st)) = app.event_rx.try_recv() {
+            // 认证类错误：先停掉无谓的自动重试，再弹凭据补充框
+            if matches!(app.mode, Mode::List)
+                && matches!(st.state, TunnelState::Failed | TunnelState::Reconnecting)
+                && st.last_error.as_deref().is_some_and(ssh::is_auth_error)
+                && app.configs.iter().any(|c| c.id == st.id)
+            {
+                let _ = app.cmd_tx.send(Command::Stop(st.id.clone()));
+                app.open_auth(&st.id);
+            }
             app.statuses.insert(st.id.clone(), st);
         }
         while let Ok(r) = app.test_rx.try_recv() {
+            let auth_fail = r.as_ref().err().is_some_and(|e| ssh::is_auth_error(e));
             if let Mode::Edit { form, .. } = &mut app.mode {
                 form.test_state = Some(match r {
                     Ok(()) => TestState::Success,
                     Err(e) => TestState::Failed(e),
                 });
             }
-        }
-        while let Ok(tc) = app.tray_rx.try_recv() {
-            match tc {
-                TrayCommand::Quit => quit = true,
-                TrayCommand::Show if hidden => {
-                    enable_raw_mode()?;
-                    execute!(io::stdout(), EnterAlternateScreen)?;
-                    terminal.clear()?;
-                    hidden = false;
-                }
-                TrayCommand::Show => {}
+            // 测试连接认证失败：暂存编辑表单，弹凭据补充框
+            if auth_fail && matches!(app.mode, Mode::Edit { .. }) {
+                let Mode::Edit { form, field } = std::mem::replace(&mut app.mode, Mode::List)
+                else {
+                    unreachable!()
+                };
+                app.mode = Mode::Auth {
+                    tunnel_id: None,
+                    name: form.name.clone(),
+                    key_path: form.ssh_key.clone(),
+                    password: form.ssh_password.clone(),
+                    field: 0,
+                    edit: Some((form, field)),
+                };
             }
-        }
-        if quit {
-            break;
-        }
-        if hidden {
-            // 已收起到托盘：终端还原为普通屏幕，仅等待托盘指令
-            std::thread::sleep(Duration::from_millis(150));
-            continue;
         }
         terminal.draw(|f| ui(f, &mut app))?;
         if event::poll(Duration::from_millis(150))? {
             if let TermEvent::Key(key) = event::read()? {
-                if key.kind == KeyEventKind::Press {
-                    match app.handle_key(key) {
-                        KeyOutcome::Quit => break,
-                        KeyOutcome::Hide => {
-                            restore_terminal();
-                            println!(
-                                "{}",
-                                tr("已最小化到系统托盘，双击托盘图标或右键菜单「显示主界面」恢复。")
-                            );
-                            hidden = true;
-                        }
-                        KeyOutcome::Continue => {}
-                    }
+                if key.kind == KeyEventKind::Press && app.handle_key(key) {
+                    break;
                 }
             }
         }
@@ -816,9 +985,6 @@ fn main() -> anyhow::Result<()> {
     let deadline = Instant::now() + Duration::from_secs(3);
     while !mgr.is_finished() && Instant::now() < deadline {
         std::thread::sleep(Duration::from_millis(50));
-    }
-    if let Some(t) = tray_handle.as_mut() {
-        t.stop();
     }
     log.info("程序退出");
     Ok(())

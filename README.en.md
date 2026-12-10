@@ -45,8 +45,6 @@ Pick the build that matches your environment from [Releases](https://github.com/
 
 GUI builds run `ssh-tunnel-manager.exe`; the TUI build runs `ssh-tunnel-manager-tui.exe` (keyboard-driven, hints shown at the bottom). All three builds share the same `tunnels.json` config format.
 
-The TUI build also supports the system tray: press `q` to minimize to the tray while tunnels keep running; double-click the tray icon to restore the UI, and use the tray menu's "Quit" to actually exit. Note the TUI is attached to its terminal window — after minimizing, keep the window open (minimized is fine); closing it terminates the process.
-
 ## Build & Run
 
 ```powershell

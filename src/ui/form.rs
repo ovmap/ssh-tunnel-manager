@@ -15,6 +15,78 @@ pub enum FormAction {
     Save(TunnelConfig),
 }
 
+/// 认证失败时弹出的凭据补充框：只含密码/密钥，不进编辑对话框。
+/// tunnel_id 为 None 表示来自编辑表单的"测试连接"，确认后回填表单并重测。
+pub struct AuthPrompt {
+    pub tunnel_id: Option<String>,
+    pub tunnel_name: String,
+    pub key: String,
+    pub password: String,
+}
+
+pub enum AuthAction {
+    None,
+    Cancel,
+    Submit,
+}
+
+impl AuthPrompt {
+    pub fn render(&mut self, ctx: &egui::Context, browse_tx: &Sender<String>) -> AuthAction {
+        let mut action = AuthAction::None;
+        let for_form = self.tunnel_id.is_none();
+        egui::Window::new(tr("输入 SSH 凭据"))
+            .collapsible(false)
+            .resizable(false)
+            .anchor(egui::Align2::CENTER_CENTER, [0.0, 0.0])
+            .show(ctx, |ui| {
+                ui.set_min_width(380.0);
+                let msg = if for_form {
+                    tr("认证失败，请输入密码或密钥").to_string()
+                } else {
+                    trf(
+                        "隧道「{}」认证失败，请输入密码或密钥后重试。",
+                        &[&self.tunnel_name],
+                    )
+                };
+                ui.colored_label(egui::Color32::from_rgb(230, 80, 80), msg);
+                ui.add_space(4.0);
+                ui.horizontal(|ui| {
+                    ui.label(tr("SSH 密码"));
+                    ui.add(
+                        egui::TextEdit::singleline(&mut self.password)
+                            .password(true)
+                            .desired_width(260.0),
+                    );
+                });
+                ui.horizontal(|ui| {
+                    ui.label(tr("密钥路径 (可空)"));
+                    ui.add(egui::TextEdit::singleline(&mut self.key).desired_width(260.0));
+                    if ui.button(tr("浏览...")).clicked() {
+                        // 原生对话框阻塞，放线程里避免卡死 UI
+                        let cur = self.key.clone();
+                        let tx = browse_tx.clone();
+                        std::thread::spawn(move || {
+                            if let Some(p) = crate::platform_win::pick_file(&cur) {
+                                let _ = tx.send(p);
+                            }
+                        });
+                    }
+                });
+                ui.add_space(4.0);
+                ui.horizontal(|ui| {
+                    let btn = if for_form { tr("重新测试") } else { tr("连接") };
+                    if ui.button(btn).clicked() {
+                        action = AuthAction::Submit;
+                    }
+                    if ui.button(tr("取消")).clicked() {
+                        action = AuthAction::Cancel;
+                    }
+                });
+            });
+        action
+    }
+}
+
 #[derive(Clone, Copy)]
 enum NodeIcon {
     Monitor,
@@ -85,6 +157,32 @@ fn draw_card(p: &egui::Painter, rect: egui::Rect, stroke_color: egui::Color32) {
 }
 
 impl FormState {
+    /// 后台线程 + 独立 tokio 运行时执行连接测试，避免卡死 UI。
+    pub fn start_test(&mut self, test_tx: &Sender<Result<(), String>>) {
+        let Some(cfg) = self.to_config() else {
+            return;
+        };
+        self.test_state = Some(TestState::Testing);
+        let tx = test_tx.clone();
+        std::thread::spawn(move || {
+            let (disc_tx, _rx) = tokio::sync::mpsc::unbounded_channel::<String>();
+            let rt = match tokio::runtime::Builder::new_current_thread()
+                .enable_all()
+                .build()
+            {
+                Ok(rt) => rt,
+                Err(e) => {
+                    let _ = tx.send(Err(format!("tokio 运行时创建失败: {e}")));
+                    return;
+                }
+            };
+            let result = rt
+                .block_on(crate::ssh::connect_and_auth(&cfg, None, disc_tx))
+                .map(|_| ());
+            let _ = tx.send(result);
+        });
+    }
+
     /// 居中模态对话框。browse_tx 回传"浏览"线程选出的密钥路径；
     /// test_tx 用于在后台线程完成"测试连接"后回传结果。
     pub fn render(
@@ -293,29 +391,7 @@ impl FormState {
                         }
                     }
                     if ui.button(tr("测试连接")).clicked() {
-                        if let Some(cfg) = self.to_config() {
-                            self.test_state = Some(TestState::Testing);
-                            let tx = test_tx.clone();
-                            // 连接测试在独立线程 + 独立 tokio 运行时完成，避免卡死 UI
-                            std::thread::spawn(move || {
-                                let (disc_tx, _rx) =
-                                    tokio::sync::mpsc::unbounded_channel::<String>();
-                                let rt = match tokio::runtime::Builder::new_current_thread()
-                                    .enable_all()
-                                    .build()
-                                {
-                                    Ok(rt) => rt,
-                                    Err(e) => {
-                                        let _ = tx.send(Err(format!("tokio 运行时创建失败: {e}")));
-                                        return;
-                                    }
-                                };
-                                let result = rt
-                                    .block_on(crate::ssh::connect_and_auth(&cfg, None, disc_tx))
-                                    .map(|_| ());
-                                let _ = tx.send(result);
-                            });
-                        }
+                        self.start_test(test_tx);
                     }
                     if ui.button(tr("取消")).clicked() {
                         action = FormAction::Cancel;

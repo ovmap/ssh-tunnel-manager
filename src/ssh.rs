@@ -128,7 +128,7 @@ async fn authenticate(handle: &mut Handle<ClientHandler>, cfg: &TunnelConfig) ->
         return match handle.authenticate_publickey(user, kp).await {
             Ok(r) if r.success() => Ok(()),
             Ok(_) => Err("认证失败".into()),
-            Err(e) => Err(classify_russh_error(&e)),
+            Err(e) => Err(classify_auth_error(&e)),
         };
     }
 
@@ -153,7 +153,7 @@ async fn authenticate(handle: &mut Handle<ClientHandler>, cfg: &TunnelConfig) ->
             match handle.authenticate_publickey(user.clone(), kp).await {
                 Ok(r) if r.success() => return Ok(()),
                 Ok(_) => {}
-                Err(e) => Err(classify_russh_error(&e))?,
+                Err(e) => Err(classify_auth_error(&e))?,
             }
         }
     }
@@ -193,7 +193,7 @@ async fn authenticate(handle: &mut Handle<ClientHandler>, cfg: &TunnelConfig) ->
         return match handle.authenticate_password(user, password).await {
             Ok(r) if r.success() => Ok(()),
             Ok(_) => Err("认证失败".into()),
-            Err(e) => Err(classify_russh_error(&e)),
+            Err(e) => Err(classify_auth_error(&e)),
         };
     }
 
@@ -285,9 +285,30 @@ pub fn classify_russh_error(e: &russh::Error) -> String {
     }
 }
 
+/// 认证阶段的错误分类：服务器在认证期间直接断开（拒绝/超过尝试次数）
+/// 一律按认证失败处理，让上层弹凭据补充框，而不是盲目重试。
+fn classify_auth_error(e: &russh::Error) -> String {
+    match e {
+        russh::Error::HUP
+        | russh::Error::Disconnect
+        | russh::Error::SendError
+        | russh::Error::NoAuthMethod
+        | russh::Error::NotAuthenticated => "认证失败".into(),
+        _ => classify_russh_error(e),
+    }
+}
+
 /// 不可恢复错误：直接 Failed，不自动重试（拒绝/超时通常意味着服务器没了或端口关了）。
 pub fn is_unrecoverable(err: &str) -> bool {
     matches!(err, "连接被拒绝" | "连接超时")
+}
+
+/// 认证类错误：凭据（密码/密钥）缺失或错误，可通过补充凭据解决。
+pub fn is_auth_error(err: &str) -> bool {
+    matches!(
+        err,
+        "认证失败" | "密钥读取失败" | "未找到可用的 SSH 密钥" | "密码解密失败"
+    )
 }
 
 /// 按字符（而非字节）截断，避免 UTF-8 中文被切坏。
@@ -325,6 +346,22 @@ mod tests {
             "端口转发失败（端口被占用）"
         );
         assert!(classify_io_error(&mk(std::io::ErrorKind::Other)).starts_with("错误: "));
+    }
+
+    #[test]
+    fn auth_phase_disconnect_is_auth_error() {
+        for e in [
+            russh::Error::HUP,
+            russh::Error::Disconnect,
+            russh::Error::SendError,
+            russh::Error::NotAuthenticated,
+        ] {
+            let s = classify_auth_error(&e);
+            assert_eq!(s, "认证失败");
+            assert!(is_auth_error(&s));
+        }
+        // 非断开类错误仍走通用分类
+        assert_eq!(classify_auth_error(&russh::Error::ConnectionTimeout), "连接超时");
     }
 
     #[test]

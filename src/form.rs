@@ -64,7 +64,7 @@ impl FormState {
             ssh_user: "root".into(),
             ssh_key: String::new(),
             ssh_password: String::new(),
-            bind_addr: "127.0.0.1".into(),
+            bind_addr: "0.0.0.0".into(),
             listen_port: "8080".into(),
             remote_port: "2222".into(),
             target_host: "127.0.0.1".into(),

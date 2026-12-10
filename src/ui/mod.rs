@@ -17,10 +17,10 @@ use crate::config::{ConfigFile, ForwardSpec, TunnelConfig};
 use crate::events::{Command, Event, TunnelState, TunnelStatus};
 use crate::i18n::{lang, set_lang, tr, tr_error, trf, Lang};
 use crate::logger::Logger;
-use crate::ssh::truncate_chars;
+use crate::ssh::{is_auth_error, truncate_chars};
 use crate::tray::TrayCommand;
 use crate::form::{FormState, TestState};
-use form::FormAction;
+use form::{AuthAction, AuthPrompt, FormAction};
 
 pub struct App {
     configs: Vec<TunnelConfig>,
@@ -28,6 +28,7 @@ pub struct App {
     statuses: HashMap<String, TunnelStatus>,
     dialog: Option<FormState>,
     confirm_delete: Option<String>,
+    auth_prompt: Option<AuthPrompt>,
     notice: Option<(String, Instant)>,
     config_path: PathBuf,
     log: Arc<Logger>,
@@ -90,6 +91,7 @@ enum RowAct {
     Start(String),
     Stop(String),
     Edit(String),
+    Duplicate(String),
     Delete(String),
 }
 
@@ -98,6 +100,7 @@ enum RowIcon {
     Play,
     Stop,
     Pencil,
+    Copy,
     Trash,
 }
 
@@ -143,6 +146,16 @@ fn paint_pencil(p: &egui::Painter, c: egui::Pos2) {
         egui::Color32::from_rgb(230, 200, 150),
         egui::Stroke::NONE,
     ));
+}
+
+/// 复制图标：两个错位叠加的方框；fill 为前框底色（盖住后框被遮挡部分）。
+fn paint_copy(p: &egui::Painter, c: egui::Pos2, color: egui::Color32, fill: egui::Color32) {
+    let stroke = egui::Stroke::new(1.4, color);
+    let back = egui::Rect::from_min_max(c + egui::vec2(-6.0, -6.0), c + egui::vec2(2.0, 2.0));
+    let front = egui::Rect::from_min_max(c + egui::vec2(-2.0, -2.0), c + egui::vec2(6.0, 6.0));
+    p.rect_stroke(back, 1.5, stroke, egui::StrokeKind::Middle);
+    p.rect_filled(front, 1.5, fill);
+    p.rect_stroke(front, 1.5, stroke, egui::StrokeKind::Middle);
 }
 
 fn paint_trash(p: &egui::Painter, c: egui::Pos2, color: egui::Color32) {
@@ -413,6 +426,15 @@ fn icon_button(ui: &mut egui::Ui, rect: egui::Rect, id: egui::Id, icon: RowIcon)
             paint_pencil(p, c);
             "编辑"
         }
+        RowIcon::Copy => {
+            paint_copy(
+                p,
+                c,
+                egui::Color32::from_rgb(120, 160, 220),
+                ui.visuals().panel_fill,
+            );
+            "复制"
+        }
         RowIcon::Trash => {
             paint_trash(p, c, egui::Color32::from_rgb(220, 90, 90));
             "删除"
@@ -481,6 +503,7 @@ impl App {
             statuses: HashMap::new(),
             dialog: None,
             confirm_delete: None,
+            auth_prompt: None,
             notice: None,
             config_path,
             log,
@@ -587,6 +610,75 @@ impl App {
         }
     }
 
+    /// 打开凭据补充框：id 为 None 时取编辑表单当前值（测试连接场景）。
+    fn open_auth_prompt(&mut self, id: Option<&str>) {
+        let (name, key, password) = match id {
+            Some(id) => {
+                let Some(cfg) = self.configs.iter().find(|c| c.id == id) else {
+                    return;
+                };
+                (
+                    cfg.name.clone(),
+                    cfg.ssh_key.clone().unwrap_or_default(),
+                    cfg.ssh_password
+                        .as_deref()
+                        .and_then(|e| crate::security::decrypt_password(e).ok())
+                        .unwrap_or_default(),
+                )
+            }
+            None => {
+                let Some(form) = &self.dialog else {
+                    return;
+                };
+                (String::new(), form.ssh_key.clone(), form.ssh_password.clone())
+            }
+        };
+        self.auth_prompt = Some(AuthPrompt {
+            tunnel_id: id.map(str::to_string),
+            tunnel_name: name,
+            key,
+            password,
+        });
+    }
+
+    /// 凭据补充框确认：隧道场景保存凭据并重启；表单场景回填并重测。
+    fn apply_auth(&mut self, p: AuthPrompt) {
+        let key = p.key.trim().to_string();
+        let password = p.password.trim().to_string();
+        let enc = if password.is_empty() {
+            None
+        } else {
+            match crate::security::encrypt_password(&password) {
+                Ok(enc) => Some(enc),
+                Err(e) => {
+                    self.set_notice(format!("{}: {e}", tr("密码加密失败")));
+                    return;
+                }
+            }
+        };
+        match p.tunnel_id {
+            Some(id) => {
+                let mut updated = None;
+                if let Some(cfg) = self.configs.iter_mut().find(|c| c.id == id) {
+                    cfg.ssh_key = if key.is_empty() { None } else { Some(key) };
+                    cfg.ssh_password = enc;
+                    updated = Some(cfg.clone());
+                }
+                if let Some(cfg) = updated {
+                    self.persist();
+                    let _ = self.cmd_tx.send(Command::Start(cfg));
+                }
+            }
+            None => {
+                if let Some(form) = &mut self.dialog {
+                    form.ssh_key = key;
+                    form.ssh_password = password;
+                    form.start_test(&self.test_tx);
+                }
+            }
+        }
+    }
+
     fn reconnect_selected(&mut self) {
         let Some(cfg) = self.selected_cfg().cloned() else {
             return;
@@ -605,20 +697,37 @@ impl eframe::App for App {
         while let Ok(Event::Status(s)) = self.event_rx.try_recv() {
             // 已删除隧道的迟到事件直接丢弃
             if self.configs.iter().any(|c| c.id == s.id) {
+                // 认证失败：停掉无谓的自动重试，弹凭据补充框
+                if self.auth_prompt.is_none()
+                    && matches!(s.state, TunnelState::Failed | TunnelState::Reconnecting)
+                    && s.last_error.as_deref().is_some_and(is_auth_error)
+                {
+                    let _ = self.cmd_tx.send(Command::Stop(s.id.clone()));
+                    self.open_auth_prompt(Some(&s.id));
+                }
                 self.statuses.insert(s.id.clone(), s);
             }
         }
         while let Ok(path) = self.browse_rx.try_recv() {
-            if let Some(form) = &mut self.dialog {
+            // 凭据框叠在编辑对话框之上，优先回填凭据框
+            if let Some(p) = &mut self.auth_prompt {
+                p.key = path;
+            } else if let Some(form) = &mut self.dialog {
                 form.ssh_key = path;
             }
         }
         while let Ok(result) = self.test_rx.try_recv() {
             if let Some(form) = &mut self.dialog {
-                form.test_state = Some(match result {
+                form.test_state = Some(match &result {
                     Ok(()) => TestState::Success,
-                    Err(e) => TestState::Failed(e),
+                    Err(e) => TestState::Failed(e.clone()),
                 });
+            }
+            // 测试连接认证失败：弹凭据补充框（回填表单场景）
+            if let Err(e) = &result {
+                if is_auth_error(e) && self.auth_prompt.is_none() {
+                    self.open_auth_prompt(None);
+                }
             }
         }
         // 点 X => 藏进托盘；只有 quitting（托盘退出/工具栏退出）才放行
@@ -643,6 +752,7 @@ impl eframe::App for App {
         if ctx.input(|i| i.key_pressed(egui::Key::Escape)) {
             self.dialog = None;
             self.confirm_delete = None;
+            self.auth_prompt = None;
         }
 
         self.statusbar(ui);
@@ -662,6 +772,22 @@ impl eframe::App for App {
             Some(FormAction::Save(cfg)) => {
                 self.dialog = None;
                 self.save_tunnel(cfg);
+            }
+            _ => {}
+        }
+
+        // 凭据补充框（认证失败时弹出，叠在编辑对话框之上）
+        let auth_action = if let Some(p) = &mut self.auth_prompt {
+            Some(p.render(&ctx, &self.browse_tx))
+        } else {
+            None
+        };
+        match auth_action {
+            Some(AuthAction::Cancel) => self.auth_prompt = None,
+            Some(AuthAction::Submit) => {
+                if let Some(p) = self.auth_prompt.take() {
+                    self.apply_auth(p);
+                }
             }
             _ => {}
         }
@@ -910,7 +1036,7 @@ impl App {
                 let c_port = 92.0;
                 let c_user = 80.0;
                 let c_sshport = 60.0;
-                let c_act = 84.0;
+                let c_act = 110.0;
                 let rest = (width
                     - c_type
                     - c_state
@@ -1085,9 +1211,18 @@ impl App {
                         ui,
                         btn(2),
                         egui::Id::unique(("act", cfg.id.as_str(),2)),
-                        RowIcon::Trash,
+                        RowIcon::Copy,
                     );
                     if r2.clicked() {
+                        act = Some(RowAct::Duplicate(cfg.id.clone()));
+                    }
+                    let r3 = icon_button(
+                        ui,
+                        btn(3),
+                        egui::Id::unique(("act", cfg.id.as_str(),3)),
+                        RowIcon::Trash,
+                    );
+                    if r3.clicked() {
                         act = Some(RowAct::Delete(cfg.id.clone()));
                     }
 
@@ -1120,6 +1255,15 @@ impl App {
             Some(RowAct::Edit(id)) => {
                 if let Some(cfg) = self.configs.iter().find(|c| c.id == id) {
                     self.dialog = Some(FormState::from_config(cfg));
+                }
+            }
+            Some(RowAct::Duplicate(id)) => {
+                if let Some(cfg) = self.configs.iter().find(|c| c.id == id) {
+                    let copy = cfg.duplicated();
+                    self.selected = Some(copy.id.clone());
+                    self.configs.push(copy);
+                    self.persist();
+                    self.set_notice(tr("已复制"));
                 }
             }
             Some(RowAct::Delete(id)) => {

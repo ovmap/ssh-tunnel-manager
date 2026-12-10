@@ -12,7 +12,7 @@ pub mod ssh;
 
 #[cfg(feature = "gui")]
 pub mod icon;
-#[cfg(any(feature = "gui", feature = "tui"))]
+#[cfg(feature = "gui")]
 pub mod tray;
 #[cfg(feature = "gui")]
 pub mod ui;

@@ -99,12 +99,8 @@ pub fn spawn() -> (Receiver<TrayCommand>, Option<TrayHandle>) {
             let built = (|| -> anyhow::Result<tray_icon::TrayIcon> {
                 menu.append(&show_item)?;
                 menu.append(&quit_item)?;
-                // 优先用 SVG 渲染的图标（仅 GUI 版带 resvg），失败回退程序生成图标
-                #[cfg(feature = "gui")]
-                let svg_icon = crate::icon::tray_icon();
-                #[cfg(not(feature = "gui"))]
-                let svg_icon: Option<tray_icon::Icon> = None;
-                let icon = match svg_icon {
+                // 优先用 SVG 渲染的图标，失败回退程序生成图标
+                let icon = match crate::icon::tray_icon() {
                     Some(i) => i,
                     None => make_icon()?,
                 };

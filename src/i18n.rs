@@ -45,6 +45,9 @@ static EN: &[(&str, &str)] = &[
     ("全部停止", "Stop all"),
     ("复制全部", "Copy all"),
     ("浏览...", "Browse..."),
+    ("复制", "Duplicate"),
+    ("已复制", "Duplicated"),
+    ("{} (副本)", "{} (copy)"),
     // 转发类型
     ("本地转发 (-L)", "Local forward (-L)"),
     ("远程转发 (-R)", "Remote forward (-R)"),
@@ -175,14 +178,16 @@ static EN: &[(&str, &str)] = &[
     ("转发", "Forward"),
     ("详情", "Details"),
     ("还没有隧道，按 a 新建", "No tunnels yet. Press 'a' to create one"),
-    ("上下 选择  Enter 启停  a 新建  e 编辑  d 删除  r 重连  q 退出", "Up/Dn select  Enter start/stop  a new  e edit  d delete  r reconnect  q quit"),
+    ("上下 选择  Enter 启停  a 新建  c 复制  e 编辑  d 删除  r 重连  q 退出", "Up/Dn select  Enter start/stop  a new  c duplicate  e edit  d delete  r reconnect  q quit"),
     ("上下/Tab 切字段  左右 切换类型/开关  Enter 保存  F2 测试连接  Esc 取消", "Up/Dn/Tab field  Left/Right type/toggle  Enter save  F2 test  Esc cancel"),
     ("y 确认删除  n/Esc 取消", "y confirm delete  n/Esc cancel"),
-    ("上下 选择  Enter 启停  a 新建  e 编辑  d 删除  r 重连  q 最小化到托盘", "Up/Dn select  Enter start/stop  a new  e edit  d delete  r reconnect  q minimize to tray"),
-    (
-        "已最小化到系统托盘，双击托盘图标或右键菜单「显示主界面」恢复。",
-        "Minimized to system tray. Double-click the tray icon or use its menu to restore.",
-    ),
+    // 认证失败凭据补充框
+    ("输入 SSH 凭据", "SSH Credentials"),
+    ("认证失败，请输入密码或密钥", "Authentication failed. Enter a password or key"),
+    ("隧道「{}」认证失败，请输入密码或密钥后重试。", "Tunnel \"{}\" failed authentication. Enter a password or key, then retry."),
+    ("连接", "Connect"),
+    ("重新测试", "Retest"),
+    ("上下/Tab 切字段  Enter 确认  Esc 取消", "Up/Dn/Tab field  Enter confirm  Esc cancel"),
 ];
 
 /// 精确查表翻译；中文模式或未命中时原样返回。

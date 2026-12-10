@@ -45,8 +45,6 @@
 
 GUI 版运行 `ssh-tunnel-manager.exe`；TUI 版运行 `ssh-tunnel-manager-tui.exe`（快捷键操作，界面底部有提示）。三个版本共用同一份 `tunnels.json` 配置格式。
 
-TUI 版同样支持系统托盘：按 `q` 收起到托盘后隧道继续运行，双击托盘图标恢复界面，托盘菜单「退出」才结束进程。注意 TUI 依附终端窗口，收起后请最小化而不是关闭终端（关闭窗口会结束进程）。
-
 ## 构建与运行
 
 ```powershell
