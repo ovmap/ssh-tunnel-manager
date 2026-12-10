@@ -82,6 +82,10 @@ static EN: &[(&str, &str)] = &[
         "SSH 隧道管理器已在运行，请勿重复启动。",
         "SSH Tunnel Manager is already running.",
     ),
+    (
+        "所有渲染后端均启动失败，详见 exe 旁 tunnel-rs.log。",
+        "All render backends failed to start. See tunnel-rs.log next to the exe.",
+    ),
     ("无路由到主机", "No route to host"),
     ("域名解析失败", "DNS resolution failed"),
     ("连接断开", "Connection closed"),

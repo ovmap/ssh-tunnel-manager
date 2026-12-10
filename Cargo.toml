@@ -1,6 +1,6 @@
 [package]
 name = "ssh-tunnel-manager"
-version = "0.3.1"
+version = "0.3.2"
 edition = "2021"
 description = "Windows SSH tunnel (port forwarding) manager with a MobaXterm-style GUI, native in-process SSH via russh"
 license = "MIT"

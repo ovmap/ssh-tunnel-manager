@@ -67,6 +67,15 @@ fn main() -> anyhow::Result<()> {
     }
     log.info("SSH 隧道管理器 (Rust GUI) 启动");
 
+    // windows 子系统下 panic 默认静默闪退：先写日志再 unwind，
+    // 让渲染后端回退逻辑能接住崩溃并尝试下一个后端。
+    {
+        let plog = log.clone();
+        std::panic::set_hook(Box::new(move |info| {
+            plog.error(&format!("panic: {info}"));
+        }));
+    }
+
     let (cmd_tx, cmd_rx) = mpsc::channel();
     let (event_tx, event_rx) = mpsc::channel();
     let mgr_log = log.clone();
@@ -108,33 +117,55 @@ fn main() -> anyhow::Result<()> {
     let mut outcome = None;
     for (i, renderer) in candidates.iter().enumerate() {
         log.info(&format!("GUI 渲染后端: {renderer}"));
-        let options = eframe::NativeOptions {
+        let mut options = eframe::NativeOptions {
             viewport: viewport.clone(),
             renderer: *renderer,
             ..Default::default()
         };
-        let res = eframe::run_native(
-            &title,
-            options,
-            Box::new(|cc| {
-                let (configs, config_path, ui_log, ui_cmd_tx, event_rx, tray_rx) =
-                    pending.take().expect("creator 只应被调用一次");
-                load_cjk_font(&cc.egui_ctx);
-                let mut app =
-                    ui::App::new(configs, config_path, ui_log, ui_cmd_tx, event_rx, tray_rx);
-                app.spawn_tray_bridge(cc.egui_ctx.clone());
-                Ok(Box::new(app))
-            }),
-        );
-        match res {
-            Ok(()) => {
+        if *renderer == eframe::Renderer::Wgpu {
+            // 虚拟机/远程桌面里损坏的 Vulkan ICD 是 wgpu panic 的常见来源；
+            // Windows 上限定 DX12（含 WARP 软件适配器，无显卡也可用）。
+            if let eframe::egui_wgpu::WgpuSetup::CreateNew(setup) =
+                &mut options.wgpu_options.wgpu_setup
+            {
+                setup.instance_descriptor.backends = eframe::egui_wgpu::wgpu::Backends::DX12;
+            }
+        }
+        let last = i + 1 == candidates.len();
+        let caught = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            eframe::run_native(
+                &title,
+                options,
+                Box::new(|cc| {
+                    let (configs, config_path, ui_log, ui_cmd_tx, event_rx, tray_rx) =
+                        pending.take().expect("creator 只应被调用一次");
+                    load_cjk_font(&cc.egui_ctx);
+                    let mut app =
+                        ui::App::new(configs, config_path, ui_log, ui_cmd_tx, event_rx, tray_rx);
+                    app.spawn_tray_bridge(cc.egui_ctx.clone());
+                    Ok(Box::new(app))
+                }),
+            )
+        }));
+        match caught {
+            Ok(Ok(())) => {
                 outcome = Some(Ok(()));
                 break;
             }
-            Err(e) => {
+            Ok(Err(e)) => {
                 log.error(&format!("渲染后端 {renderer} 失败: {e}"));
-                if i + 1 == candidates.len() {
+                if last {
                     outcome = Some(Err(e));
+                }
+            }
+            Err(_) => {
+                // panic 详情已由 panic hook 写入日志
+                log.error(&format!("渲染后端 {renderer} 发生 panic"));
+                if last {
+                    platform_win::show_message(&i18n::tr(
+                        "所有渲染后端均启动失败，详见 exe 旁 tunnel-rs.log。",
+                    ));
+                    std::process::exit(1);
                 }
             }
         }
