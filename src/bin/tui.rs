@@ -27,6 +27,7 @@ use ssh_tunnel_manager::events::{Command, Event, TunnelState, TunnelStatus};
 use ssh_tunnel_manager::form::{sanitize_port, FormState, Kind, TestState};
 use ssh_tunnel_manager::i18n::{tr, tr_error, trf};
 use ssh_tunnel_manager::logger::Logger;
+use ssh_tunnel_manager::tray::{self, TrayCommand};
 use ssh_tunnel_manager::{manager, platform_win, ssh};
 
 enum Mode {
@@ -50,6 +51,16 @@ struct App {
     event_rx: Receiver<Event>,
     test_tx: Sender<Result<(), String>>,
     test_rx: Receiver<Result<(), String>>,
+    tray_rx: Receiver<TrayCommand>,
+    /// 托盘创建成功时 q 最小化到托盘；失败则 q 直接退出
+    tray_available: bool,
+}
+
+/// 按键处理结果。
+enum KeyOutcome {
+    Continue,
+    Quit,
+    Hide,
 }
 
 /// 编辑表单的字段顺序（随转发类型变化）。
@@ -290,16 +301,21 @@ impl App {
         });
     }
 
-    /// 返回 true 表示退出程序。
-    fn handle_key(&mut self, key: KeyEvent) -> bool {
+    fn handle_key(&mut self, key: KeyEvent) -> KeyOutcome {
         if key.code == KeyCode::Char('c') && key.modifiers.contains(KeyModifiers::CONTROL) {
-            return true;
+            return KeyOutcome::Quit;
         }
         // 取出 mode 独占处理，避免 form/id 借用与 self 可变借用冲突
         let mode = std::mem::replace(&mut self.mode, Mode::List);
         match mode {
             Mode::List => match key.code {
-                KeyCode::Char('q') => return true,
+                KeyCode::Char('q') => {
+                    return if self.tray_available {
+                        KeyOutcome::Hide
+                    } else {
+                        KeyOutcome::Quit
+                    };
+                }
                 KeyCode::Up | KeyCode::Char('k') => {
                     if !self.configs.is_empty() {
                         let i = self.table.selected().unwrap_or(0);
@@ -419,7 +435,7 @@ impl App {
                 _ => self.mode = Mode::ConfirmDelete { id, name },
             },
         }
-        false
+        KeyOutcome::Continue
     }
 }
 
@@ -476,7 +492,7 @@ fn render_list(f: &mut Frame, app: &mut App) {
                 .bg(Color::Rgb(45, 50, 60))
                 .add_modifier(Modifier::BOLD),
         )
-        .highlight_symbol("▶ ");
+        .highlight_symbol("> ");
     f.render_stateful_widget(table, chunks[0], &mut app.table);
 
     // 详情
@@ -537,14 +553,19 @@ fn render_list(f: &mut Frame, app: &mut App) {
     );
 
     // 帮助/提示行
+    let help_text = if app.tray_available {
+        tr("上下 选择  Enter 启停  a 新建  e 编辑  d 删除  r 重连  q 最小化到托盘")
+    } else {
+        tr("上下 选择  Enter 启停  a 新建  e 编辑  d 删除  r 重连  q 退出")
+    };
     let help = if let Some((msg, at)) = &app.notice {
         if at.elapsed() < Duration::from_secs(3) {
             Span::styled(msg.clone(), Style::default().fg(Color::Green))
         } else {
-            Span::raw(tr("↑↓ 选择  Enter 启停  a 新建  e 编辑  d 删除  r 重连  q 退出"))
+            Span::raw(help_text)
         }
     } else {
-        Span::raw(tr("↑↓ 选择  Enter 启停  a 新建  e 编辑  d 删除  r 重连  q 退出"))
+        Span::raw(help_text)
     };
     f.render_widget(Paragraph::new(Line::from(help)), chunks[3]);
 }
@@ -561,7 +582,7 @@ fn render_edit(f: &mut Frame, form: &FormState, selected: usize) {
             Field::SshPassword => "*".repeat(form.ssh_password.chars().count()),
             _ => field_value(form, *field),
         };
-        let mark = if i == selected { "▶ " } else { "  " };
+        let mark = if i == selected { "> " } else { "  " };
         let style = if i == selected {
             Style::default().fg(Color::Yellow).add_modifier(Modifier::BOLD)
         } else {
@@ -601,7 +622,7 @@ fn render_edit(f: &mut Frame, form: &FormState, selected: usize) {
         chunks[0],
     );
     f.render_widget(
-        Paragraph::new(tr("↑↓/Tab 切字段  ←→ 切换类型/开关  Enter 保存  F2 测试连接  Esc 取消")),
+        Paragraph::new(tr("上下/Tab 切字段  左右 切换类型/开关  Enter 保存  F2 测试连接  Esc 取消")),
         chunks[1],
     );
 }
@@ -712,8 +733,13 @@ fn main() -> anyhow::Result<()> {
     execute!(io::stdout(), EnterAlternateScreen)?;
     let mut terminal = Terminal::new(CrosstermBackend::new(io::stdout()))?;
 
+    // 系统托盘：q 收起后进程常驻跑隧道，托盘菜单/双击恢复界面或退出
+    let (tray_rx, mut tray_handle) = tray::spawn();
+
     let (test_tx, test_rx) = mpsc::channel();
     let mut app = App {
+        tray_rx,
+        tray_available: tray_handle.is_some(),
         table: TableState::default().with_selected(if configs.is_empty() { None } else { Some(0) }),
         configs,
         config_path,
@@ -730,6 +756,8 @@ fn main() -> anyhow::Result<()> {
         test_rx,
     };
 
+    let mut hidden = false;
+    let mut quit = false;
     loop {
         while let Ok(Event::Status(st)) = app.event_rx.try_recv() {
             app.statuses.insert(st.id.clone(), st);
@@ -742,11 +770,42 @@ fn main() -> anyhow::Result<()> {
                 });
             }
         }
+        while let Ok(tc) = app.tray_rx.try_recv() {
+            match tc {
+                TrayCommand::Quit => quit = true,
+                TrayCommand::Show if hidden => {
+                    enable_raw_mode()?;
+                    execute!(io::stdout(), EnterAlternateScreen)?;
+                    terminal.clear()?;
+                    hidden = false;
+                }
+                TrayCommand::Show => {}
+            }
+        }
+        if quit {
+            break;
+        }
+        if hidden {
+            // 已收起到托盘：终端还原为普通屏幕，仅等待托盘指令
+            std::thread::sleep(Duration::from_millis(150));
+            continue;
+        }
         terminal.draw(|f| ui(f, &mut app))?;
         if event::poll(Duration::from_millis(150))? {
             if let TermEvent::Key(key) = event::read()? {
-                if key.kind == KeyEventKind::Press && app.handle_key(key) {
-                    break;
+                if key.kind == KeyEventKind::Press {
+                    match app.handle_key(key) {
+                        KeyOutcome::Quit => break,
+                        KeyOutcome::Hide => {
+                            restore_terminal();
+                            println!(
+                                "{}",
+                                tr("已最小化到系统托盘，双击托盘图标或右键菜单「显示主界面」恢复。")
+                            );
+                            hidden = true;
+                        }
+                        KeyOutcome::Continue => {}
+                    }
                 }
             }
         }
@@ -757,6 +816,9 @@ fn main() -> anyhow::Result<()> {
     let deadline = Instant::now() + Duration::from_secs(3);
     while !mgr.is_finished() && Instant::now() < deadline {
         std::thread::sleep(Duration::from_millis(50));
+    }
+    if let Some(t) = tray_handle.as_mut() {
+        t.stop();
     }
     log.info("程序退出");
     Ok(())

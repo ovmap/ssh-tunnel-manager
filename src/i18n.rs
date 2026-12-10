@@ -175,9 +175,14 @@ static EN: &[(&str, &str)] = &[
     ("转发", "Forward"),
     ("详情", "Details"),
     ("还没有隧道，按 a 新建", "No tunnels yet. Press 'a' to create one"),
-    ("↑↓ 选择  Enter 启停  a 新建  e 编辑  d 删除  r 重连  q 退出", "Up/Dn select  Enter start/stop  a new  e edit  d delete  r reconnect  q quit"),
-    ("↑↓/Tab 切字段  ←→ 切换类型/开关  Enter 保存  F2 测试连接  Esc 取消", "Up/Dn/Tab field  Left/Right type/toggle  Enter save  F2 test  Esc cancel"),
+    ("上下 选择  Enter 启停  a 新建  e 编辑  d 删除  r 重连  q 退出", "Up/Dn select  Enter start/stop  a new  e edit  d delete  r reconnect  q quit"),
+    ("上下/Tab 切字段  左右 切换类型/开关  Enter 保存  F2 测试连接  Esc 取消", "Up/Dn/Tab field  Left/Right type/toggle  Enter save  F2 test  Esc cancel"),
     ("y 确认删除  n/Esc 取消", "y confirm delete  n/Esc cancel"),
+    ("上下 选择  Enter 启停  a 新建  e 编辑  d 删除  r 重连  q 最小化到托盘", "Up/Dn select  Enter start/stop  a new  e edit  d delete  r reconnect  q minimize to tray"),
+    (
+        "已最小化到系统托盘，双击托盘图标或右键菜单「显示主界面」恢复。",
+        "Minimized to system tray. Double-click the tray icon or use its menu to restore.",
+    ),
 ];
 
 /// 精确查表翻译；中文模式或未命中时原样返回。

@@ -11,7 +11,7 @@ default = ["gui-wgpu"]
 gui = ["dep:eframe", "dep:tray-icon", "dep:resvg"]
 gui-wgpu = ["gui", "eframe/wgpu"]
 gui-glow = ["gui", "eframe/glow"]
-tui = ["dep:ratatui", "dep:crossterm"]
+tui = ["dep:ratatui", "dep:crossterm", "dep:tray-icon"]
 
 [[bin]]
 name = "ssh-tunnel-manager"
