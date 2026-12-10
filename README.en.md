@@ -60,6 +60,17 @@ On first run, click "New Tunnel" and fill in your server details. Configuration 
 - "Connection refused / timeout" usually means the server is down or the port is closed; the app will not retry automatically — fix the issue and press the green ▶ to start again
 - Keepalives are sent every 3 seconds; 10 unanswered keepalives (~30 s) mark the link dead, then the backoff reconnect policy kicks in
 
+## FAQ
+
+**Blank window on startup?** Usually happens on remote-desktop sessions, VMs, or machines without proper GPU drivers (Windows exposes only OpenGL 1.1 or none). The app renders with wgpu (DX12) by default and falls back to glow automatically; if the window is still blank, force a backend manually:
+
+```powershell
+ssh-tunnel-manager.exe --renderer=glow
+ssh-tunnel-manager.exe --renderer=wgpu
+```
+
+Or set the environment variable `STM_RENDERER=glow|wgpu`. The backend actually used is logged in `tunnel-rs.log` next to the exe (line "GUI 渲染后端").
+
 ## License
 
 [MIT](LICENSE)

@@ -60,6 +60,17 @@ cargo build --release
 - 「连接被拒绝 / 连接超时」通常意味着服务器关机或端口关闭，程序不会自动重试，可修复后手动点绿色 ▶ 重新启动
 - 连接保活为 3 秒一次、连续 10 次无响应判定断线（约 30 秒），断线后按退避策略自动重连
 
+## 常见问题
+
+**打开后窗口一片空白？** 多发生在远程桌面、虚拟机或显卡驱动缺失的机器上（系统只提供 OpenGL 1.1 或无 OpenGL）。程序默认使用 wgpu（DX12）渲染并自动回退 glow；若仍空白，可手动切换渲染后端：
+
+```powershell
+ssh-tunnel-manager.exe --renderer=glow
+ssh-tunnel-manager.exe --renderer=wgpu
+```
+
+也可设置环境变量 `STM_RENDERER=glow|wgpu`。实际使用的后端记录在 exe 旁的 `tunnel-rs.log`（"GUI 渲染后端"一行）。
+
 ## 许可证
 
 [MIT](LICENSE)

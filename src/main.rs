@@ -91,29 +91,55 @@ fn main() -> anyhow::Result<()> {
             height: 128,
         }));
     }
-    let native_options = eframe::NativeOptions {
-        viewport,
-        ..Default::default()
-    };
     let ui_log = log.clone();
     let ui_cmd_tx = cmd_tx.clone();
-    let result = eframe::run_native(
-        &i18n::tr("SSH 隧道管理器 - Windows 内网穿透"),
-        native_options,
-        Box::new(move |cc| {
-            load_cjk_font(&cc.egui_ctx);
-            let mut app = ui::App::new(
-                configs,
-                config_path,
-                ui_log,
-                ui_cmd_tx,
-                event_rx,
-                tray_rx,
-            );
-            app.spawn_tray_bridge(cc.egui_ctx.clone());
-            Ok(Box::new(app))
-        }),
-    );
+    let title = i18n::tr("SSH 隧道管理器 - Windows 内网穿透");
+    // 渲染后端：默认 wgpu（DX12/WARP，远程桌面/虚拟机等无 OpenGL 环境可用），
+    // 初始化失败自动回退 glow；--renderer=glow|wgpu 或 STM_RENDERER 环境变量可强制指定。
+    let forced = std::env::args()
+        .find_map(|a| a.strip_prefix("--renderer=").map(str::to_string))
+        .or_else(|| std::env::var("STM_RENDERER").ok());
+    let candidates: Vec<eframe::Renderer> = match forced.as_deref() {
+        Some("glow") => vec![eframe::Renderer::Glow],
+        Some("wgpu") => vec![eframe::Renderer::Wgpu],
+        _ => vec![eframe::Renderer::Wgpu, eframe::Renderer::Glow],
+    };
+    let mut pending = Some((configs, config_path, ui_log, ui_cmd_tx, event_rx, tray_rx));
+    let mut outcome = None;
+    for (i, renderer) in candidates.iter().enumerate() {
+        log.info(&format!("GUI 渲染后端: {renderer}"));
+        let options = eframe::NativeOptions {
+            viewport: viewport.clone(),
+            renderer: *renderer,
+            ..Default::default()
+        };
+        let res = eframe::run_native(
+            &title,
+            options,
+            Box::new(|cc| {
+                let (configs, config_path, ui_log, ui_cmd_tx, event_rx, tray_rx) =
+                    pending.take().expect("creator 只应被调用一次");
+                load_cjk_font(&cc.egui_ctx);
+                let mut app =
+                    ui::App::new(configs, config_path, ui_log, ui_cmd_tx, event_rx, tray_rx);
+                app.spawn_tray_bridge(cc.egui_ctx.clone());
+                Ok(Box::new(app))
+            }),
+        );
+        match res {
+            Ok(()) => {
+                outcome = Some(Ok(()));
+                break;
+            }
+            Err(e) => {
+                log.error(&format!("渲染后端 {renderer} 失败: {e}"));
+                if i + 1 == candidates.len() {
+                    outcome = Some(Err(e));
+                }
+            }
+        }
+    }
+    let result = outcome.expect("至少有一个渲染后端候选");
 
     // 退出清理：停 manager（终止全部隧道任务）-> 收托盘
     let _ = cmd_tx.send(Command::Shutdown);
