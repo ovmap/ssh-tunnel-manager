@@ -167,6 +167,17 @@ static EN: &[(&str, &str)] = &[
     ("公网访问端口", "Public access port"),
     ("绑定地址固定 0.0.0.0", "Bind address fixed to 0.0.0.0"),
     ("SSH 隧道管理器 - Windows 内网穿透", "SSH Tunnel Manager - Windows NAT Traversal"),
+    (
+        "当前版本不包含渲染后端 {}，请移除 --renderer 参数或下载对应版本。",
+        "This build does not include renderer {}. Remove --renderer or download the matching build.",
+    ),
+    // TUI
+    ("转发", "Forward"),
+    ("详情", "Details"),
+    ("还没有隧道，按 a 新建", "No tunnels yet. Press 'a' to create one"),
+    ("↑↓ 选择  Enter 启停  a 新建  e 编辑  d 删除  r 重连  q 退出", "Up/Dn select  Enter start/stop  a new  e edit  d delete  r reconnect  q quit"),
+    ("↑↓/Tab 切字段  ←→ 切换类型/开关  Enter 保存  F2 测试连接  Esc 取消", "Up/Dn/Tab field  Left/Right type/toggle  Enter save  F2 test  Esc cancel"),
+    ("y 确认删除  n/Esc 取消", "y confirm delete  n/Esc cancel"),
 ];
 
 /// 精确查表翻译；中文模式或未命中时原样返回。

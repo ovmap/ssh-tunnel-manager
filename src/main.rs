@@ -1,17 +1,7 @@
 //! 程序入口：组装 日志/配置/manager 线程/托盘/egui GUI，退出时统一清理。
 #![cfg_attr(windows, windows_subsystem = "windows")]
 
-mod config;
-mod events;
-mod i18n;
-mod icon;
-mod logger;
-mod manager;
-mod platform_win;
-mod security;
-mod ssh;
-mod tray;
-mod ui;
+use ssh_tunnel_manager::{config, events, i18n, icon, logger, manager, platform_win, tray, ui};
 
 use std::sync::mpsc;
 use std::time::{Duration, Instant};
@@ -103,25 +93,44 @@ fn main() -> anyhow::Result<()> {
     let ui_log = log.clone();
     let ui_cmd_tx = cmd_tx.clone();
     let title = i18n::tr("SSH 隧道管理器 - Windows 内网穿透");
-    // 渲染后端：默认 wgpu（DX12/WARP，远程桌面/虚拟机等无 OpenGL 环境可用），
-    // 初始化失败自动回退 glow；--renderer=glow|wgpu 或 STM_RENDERER 环境变量可强制指定。
+    // 渲染后端随编译版本而定：gui-wgpu 版仅 wgpu（DX12/WARP，远程桌面/虚拟机可用），
+    // gui-glow 版仅 glow（OpenGL，体积小）；两者都启用时 wgpu 失败自动回退 glow。
+    // --renderer=glow|wgpu 或 STM_RENDERER 环境变量可强制指定（需版本包含该后端）。
     let forced = std::env::args()
         .find_map(|a| a.strip_prefix("--renderer=").map(str::to_string))
         .or_else(|| std::env::var("STM_RENDERER").ok());
     let candidates: Vec<eframe::Renderer> = match forced.as_deref() {
+        #[cfg(feature = "gui-glow")]
         Some("glow") => vec![eframe::Renderer::Glow],
+        #[cfg(feature = "gui-wgpu")]
         Some("wgpu") => vec![eframe::Renderer::Wgpu],
-        _ => vec![eframe::Renderer::Wgpu, eframe::Renderer::Glow],
+        Some(other) => {
+            platform_win::show_message(&i18n::trf(
+                "当前版本不包含渲染后端 {}，请移除 --renderer 参数或下载对应版本。",
+                &[other],
+            ));
+            return Ok(());
+        }
+        None => {
+            let mut v = Vec::new();
+            #[cfg(feature = "gui-wgpu")]
+            v.push(eframe::Renderer::Wgpu);
+            #[cfg(feature = "gui-glow")]
+            v.push(eframe::Renderer::Glow);
+            v
+        }
     };
     let mut pending = Some((configs, config_path, ui_log, ui_cmd_tx, event_rx, tray_rx));
     let mut outcome = None;
     for (i, renderer) in candidates.iter().enumerate() {
         log.info(&format!("GUI 渲染后端: {renderer}"));
+        #[allow(unused_mut)]
         let mut options = eframe::NativeOptions {
             viewport: viewport.clone(),
             renderer: *renderer,
             ..Default::default()
         };
+        #[cfg(feature = "gui-wgpu")]
         if *renderer == eframe::Renderer::Wgpu {
             // 虚拟机/远程桌面里损坏的 Vulkan ICD 是 wgpu panic 的常见来源；
             // Windows 上限定 DX12（含 WARP 软件适配器，无显卡也可用）。

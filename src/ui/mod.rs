@@ -19,7 +19,8 @@ use crate::i18n::{lang, set_lang, tr, tr_error, trf, Lang};
 use crate::logger::Logger;
 use crate::ssh::truncate_chars;
 use crate::tray::TrayCommand;
-use form::{FormAction, FormState, TestState};
+use crate::form::{FormState, TestState};
+use form::FormAction;
 
 pub struct App {
     configs: Vec<TunnelConfig>,

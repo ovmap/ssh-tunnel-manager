@@ -35,12 +35,25 @@
 
 ## 下载
 
-前往 [Releases](https://github.com/ovmap/ssh-tunnel-manager/releases) 下载 `ssh-tunnel-manager-vX.Y.Z-windows-x64.zip`，解压到任意可写目录后直接运行 `ssh-tunnel-manager.exe`。
+前往 [Releases](https://github.com/ovmap/ssh-tunnel-manager/releases) 按环境选择版本，解压到任意可写目录后直接运行：
+
+| 压缩包后缀 | 渲染方式 | 适用环境 | 体积 |
+|------|------|------|------|
+| `-wgpu.zip`（默认） | wgpu（DX12/WARP） | 远程桌面、虚拟机、无显卡/驱动异常的机器 | 较大 |
+| `-glow.zip` | glow（OpenGL） | 普通桌面电脑 | 小 |
+| `-tui.zip` | 终端界面（TUI） | 任意终端 / SSH 会话 / 无图形环境，最稳 | 最小 |
+
+GUI 版运行 `ssh-tunnel-manager.exe`；TUI 版运行 `ssh-tunnel-manager-tui.exe`（快捷键操作，界面底部有提示）。三个版本共用同一份 `tunnels.json` 配置格式。
 
 ## 构建与运行
 
 ```powershell
+# GUI wgpu 版（默认）
 cargo build --release
+# GUI glow 版（体积更小）
+cargo build --release --no-default-features --features gui-glow
+# TUI 终端版
+cargo build --release --no-default-features --features tui
 .\target\release\ssh-tunnel-manager.exe
 ```
 
@@ -62,14 +75,16 @@ cargo build --release
 
 ## 常见问题
 
-**打开后窗口一片空白？** 多发生在远程桌面、虚拟机或显卡驱动缺失的机器上（系统只提供 OpenGL 1.1 或无 OpenGL）。程序默认使用 wgpu（DX12）渲染并自动回退 glow；若仍空白，可手动切换渲染后端：
+**打开后窗口一片空白或闪退？** 多发生在远程桌面、虚拟机或显卡驱动缺失的机器上（系统只提供 OpenGL 1.1 或无 OpenGL）。请下载 `-wgpu.zip` 版本（DX12/WARP 渲染，无显卡也可用）；普通桌面电脑用 `-glow.zip` 即可。仍不行就用 `-tui.zip` 终端版，不依赖任何图形环境。
+
+同时启用两个渲染后端的自构建版本支持手动指定：
 
 ```powershell
 ssh-tunnel-manager.exe --renderer=glow
 ssh-tunnel-manager.exe --renderer=wgpu
 ```
 
-也可设置环境变量 `STM_RENDERER=glow|wgpu`。实际使用的后端记录在 exe 旁的 `tunnel-rs.log`（"GUI 渲染后端"一行）。
+也可设置环境变量 `STM_RENDERER=glow|wgpu`（发布版每个包只含一个后端，指定不存在的后端会提示）。实际使用的后端记录在 exe 旁的 `tunnel-rs.log`（"GUI 渲染后端"一行）。
 
 ## 许可证
 

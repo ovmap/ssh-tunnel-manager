@@ -20,20 +20,45 @@ jobs:
       - name: Test
         run: cargo test --locked
 
-      - name: Build
+      # 三个版本依次构建+打包（同名 exe 会互相覆盖，必须成对顺序执行）
+      - name: Build (wgpu)
         run: cargo build --release --locked
 
-      - name: Package
+      - name: Package (wgpu)
         shell: pwsh
         env:
           TAG: ${{ github.ref_name }}
         run: |
           New-Item -ItemType Directory -Force dist | Out-Null
           Copy-Item target/release/ssh-tunnel-manager.exe, README.md, README.en.md, LICENSE dist/
-          Compress-Archive -Path dist/* -DestinationPath "ssh-tunnel-manager-$env:TAG-windows-x64.zip"
+          Compress-Archive -Path dist/* -DestinationPath "ssh-tunnel-manager-$env:TAG-windows-x64-wgpu.zip"
+          Remove-Item dist/* -Force
+
+      - name: Build (glow)
+        run: cargo build --release --locked --no-default-features --features gui-glow
+
+      - name: Package (glow)
+        shell: pwsh
+        env:
+          TAG: ${{ github.ref_name }}
+        run: |
+          Copy-Item target/release/ssh-tunnel-manager.exe, README.md, README.en.md, LICENSE dist/
+          Compress-Archive -Path dist/* -DestinationPath "ssh-tunnel-manager-$env:TAG-windows-x64-glow.zip"
+          Remove-Item dist/* -Force
+
+      - name: Build (tui)
+        run: cargo build --release --locked --no-default-features --features tui
+
+      - name: Package (tui)
+        shell: pwsh
+        env:
+          TAG: ${{ github.ref_name }}
+        run: |
+          Copy-Item target/release/ssh-tunnel-manager-tui.exe, README.md, README.en.md, LICENSE dist/
+          Compress-Archive -Path dist/* -DestinationPath "ssh-tunnel-manager-$env:TAG-windows-x64-tui.zip"
 
       - name: Release
         uses: softprops/action-gh-release@v2
         with:
-          files: ssh-tunnel-manager-*-windows-x64.zip
+          files: ssh-tunnel-manager-*-windows-x64-*.zip
           generate_release_notes: true

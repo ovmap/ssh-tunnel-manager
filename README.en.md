@@ -35,12 +35,25 @@ A Windows SSH tunneling (port forwarding) manager written in Rust + egui, with a
 
 ## Download
 
-Grab `ssh-tunnel-manager-vX.Y.Z-windows-x64.zip` from [Releases](https://github.com/ovmap/ssh-tunnel-manager/releases), extract it to any writable folder and run `ssh-tunnel-manager.exe`.
+Pick the build that matches your environment from [Releases](https://github.com/ovmap/ssh-tunnel-manager/releases), extract it to any writable folder and run it:
+
+| Zip suffix | Rendering | Best for | Size |
+|------|------|------|------|
+| `-wgpu.zip` (default) | wgpu (DX12/WARP) | Remote desktop, VMs, machines without a GPU / with broken drivers | Larger |
+| `-glow.zip` | glow (OpenGL) | Regular desktop PCs | Small |
+| `-tui.zip` | Terminal UI (TUI) | Any terminal / SSH session / headless environment, most robust | Smallest |
+
+GUI builds run `ssh-tunnel-manager.exe`; the TUI build runs `ssh-tunnel-manager-tui.exe` (keyboard-driven, hints shown at the bottom). All three builds share the same `tunnels.json` config format.
 
 ## Build & Run
 
 ```powershell
+# GUI wgpu build (default)
 cargo build --release
+# GUI glow build (smaller)
+cargo build --release --no-default-features --features gui-glow
+# TUI build
+cargo build --release --no-default-features --features tui
 .\target\release\ssh-tunnel-manager.exe
 ```
 
@@ -62,14 +75,16 @@ On first run, click "New Tunnel" and fill in your server details. Configuration 
 
 ## FAQ
 
-**Blank window on startup?** Usually happens on remote-desktop sessions, VMs, or machines without proper GPU drivers (Windows exposes only OpenGL 1.1 or none). The app renders with wgpu (DX12) by default and falls back to glow automatically; if the window is still blank, force a backend manually:
+**Blank window or instant exit on startup?** Usually happens on remote-desktop sessions, VMs, or machines without proper GPU drivers (Windows exposes only OpenGL 1.1 or none). Download the `-wgpu.zip` build (DX12/WARP rendering, works without a GPU); regular desktops can use `-glow.zip`. If neither works, use the `-tui.zip` terminal build — it needs no graphics environment at all.
+
+Self-built binaries with both backends enabled can force one manually:
 
 ```powershell
 ssh-tunnel-manager.exe --renderer=glow
 ssh-tunnel-manager.exe --renderer=wgpu
 ```
 
-Or set the environment variable `STM_RENDERER=glow|wgpu`. The backend actually used is logged in `tunnel-rs.log` next to the exe (line "GUI 渲染后端").
+Or set the environment variable `STM_RENDERER=glow|wgpu` (each release zip contains a single backend; requesting a missing one shows a message). The backend actually used is logged in `tunnel-rs.log` next to the exe (line "GUI 渲染后端").
 
 ## License
 
